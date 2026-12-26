@@ -4,7 +4,7 @@ service cloud.firestore {
 
     function authed() { return request.auth != null; }
     // Must match ADMIN_UID in src/lib/config.ts
-    function isAdmin() { return authed() && request.auth.uid == "pAnsBC5scjfxZvUHFDpBmyfhopj2"; }
+    function isAdmin() { return authed() && request.auth.uid == "hAX0ybm7UOeh1lM6IqCDG6xuPFz1"; }
 
     match /users/{uid} {
       function isSelf() { return authed() && uid == request.auth.uid; }

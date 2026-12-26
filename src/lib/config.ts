@@ -31,4 +31,4 @@ export const emailConfig = {
 export const sentryDsn = env.VITE_SENTRY_DSN as string | undefined;
 
 /** Must match isAdmin() in firestore.rules. */
-export const ADMIN_UID = "pAnsBC5scjfxZvUHFDpBmyfhopj2";
+export const ADMIN_UID = "hAX0ybm7UOeh1lM6IqCDG6xuPFz1";
