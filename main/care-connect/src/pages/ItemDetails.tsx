@@ -1,165 +1,130 @@
-import { doc, getDoc, updateDoc, addDoc, collection, serverTimestamp } from "firebase/firestore";
 import { useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
+import { doc, onSnapshot } from "firebase/firestore";
+import { Expiry, MedicinePhoto, Notice, Status } from "../components/ui";
+import { DEMO_PATH, isSample, sampleMedicine } from "../lib/demo";
 import { db } from "../lib/firebase";
+import { errorMessage } from "../lib/errors";
+import { conditionLabel, dateTime, rupees } from "../lib/format";
+import { parseMedicine, reservationDeadline, type Medicine } from "../lib/medicine";
+import { priceFor } from "../lib/price";
+import { releaseMedicine, reserveMedicine } from "../lib/reservations";
 import { useAuth } from "../state/auth";
 
-type Medicine = {
-  id: string;
-  ownerId: string;
-  ownerEmail?: string;
-  name: string;
-  use: string;
-  mrp: number;
-  priceForSeeker?: number;
-  expiry: any;
-  quantity: number;
-  condition: string;
-  photoUrl?: string;
-  location: { lat: number; lng: number };
-  geohash: string;
-  status: "available" | "reserved" | "handed_over" | "expired";
-};
-
 export default function ItemDetails() {
-  const { id } = useParams();
-  const [item, setItem] = useState<Medicine | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [reserving, setReserving] = useState(false);
+  const { id = "" } = useParams();
   const { user } = useAuth();
-  const nav = useNavigate();
+  const sample = isSample(id);
+  const [tried, setTried] = useState<Date | null>(null); // a pretend reservation of a sample
+  const [item, setItem] = useState<Medicine | null | undefined>(undefined); // undefined = loading
+  const cameEmailed = (useLocation().state as { emailed?: boolean } | null)?.emailed ?? false;
+  const [emailed, setEmailed] = useState(cameEmailed);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    (async () => {
-      if (!id) return;
-      const snap = await getDoc(doc(db, "medicines", id));
-      if (snap.exists()) {
-        const d: any = snap.data();
-        setItem({ id: snap.id, ...d });
-      }
-      setLoading(false);
-    })();
-  }, [id]);
+    if (sample) { setItem(sampleMedicine(id)); return; }
+    setItem(undefined);
+    return onSnapshot(
+      doc(db, "medicines", id),
+      (snap) => setItem(snap.exists() ? parseMedicine(snap.id, snap.data()) : null),
+      (e) => { setError(errorMessage(e, "Couldn't load this medicine.")); setItem(null); }
+    );
+  }, [id, sample]);
 
-  async function reserve() {
-    if (!user) { alert("Login first."); return; }
-    if (!item || item.status !== "available") return;
-    setReserving(true);
+  async function run(action: () => Promise<void>, fallback: string) {
+    setBusy(true);
+    setError(null);
     try {
-      await addDoc(collection(db, "reservations"), {
-        medicineId: item.id,
-        donorId: item.ownerId,
-        takerId: user.uid,
-        takerEmail: user.email ?? "",
-        roleOfTaker: user.role ?? "seeker",
-        priceForTaker: user.role === "ngo" ? 0 : Math.round((item.priceForSeeker ?? Math.round(item.mrp*0.3))),
-        createdAt: serverTimestamp(),
-        status: "active",
-      });
-      await updateDoc(doc(db, "medicines", item.id), {
-        status: "reserved",
-        reservedBy: user.uid,
-        reservedAt: serverTimestamp(),
-      });
-      alert("Reserved! Contact donor to arrange pickup.");
-      nav("/dashboard");
-    } catch (e:any) {
-      alert(e?.message || "Reservation failed");
+      await action();
+    } catch (e) {
+      setError(errorMessage(e, fallback));
     } finally {
-      setReserving(false);
+      setBusy(false);
     }
   }
 
-  if (loading) return <div className="text-center text-gray-500">Loading details…</div>;
-  if (!item) return <div className="text-center text-gray-500">Not found</div>;
+  if (item === undefined) return <p className="page-note" role="status">Loading medicine…</p>;
+  if (item === null) {
+    return (
+      <div className="page-note">
+        <h1 className="text-ink">{error ? "Couldn't open this medicine" : "This medicine is no longer listed"}</h1>
+        {error && <p className="mt-3">{error}</p>}
+        <Link to="/" className="btn btn-primary mt-6">Find medicine</Link>
+      </div>
+    );
+  }
 
-  const isAvailable = item.status === "available";
-  const price = (user?.role === "ngo") ? 0 : (item.priceForSeeker ?? Math.round(item.mrp * 0.3));
-  const exp = item.expiry?.toDate ? item.expiry.toDate() : new Date(item.expiry);
+  const expired = item.expiry.getTime() <= Date.now();
+  const status = tried ? "reserved" : expired && item.status === "available" ? "expired" : item.status;
+  const mine = !!user && item.ownerId === user.uid;
+  const held = !!user && item.status === "reserved" && item.reservedBy === user.uid;
+  const price = priceFor(item, user?.role);
+  const mail = `mailto:${item.ownerEmail}?subject=${encodeURIComponent(`Pickup for ${item.name}`)}`;
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
-      <div className="grid gap-6 lg:grid-cols-[1.1fr,0.9fr]">
-        <section className="card p-6 space-y-5">
-          <div className="rounded-3xl overflow-hidden border border-gray-100 bg-slate-50">
-            <img
-              src={item.photoUrl || "/placeholder-medicine.png"}
-              alt={item.name}
-              className="w-full h-72 object-cover"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <div>
-              <p className="uppercase text-xs tracking-[0.4em] text-gray-400">Medicine</p>
-              <h1 className="text-3xl font-bold mt-2">{item.name}</h1>
-            </div>
-            <span
-              className={`badge ml-auto ${isAvailable ? "bg-green-100 text-green-700" : "bg-gray-200 text-gray-600"}`}
-            >
-              {isAvailable ? "Available" : item.status.replace("_", " ")}
-            </span>
-          </div>
-          <p className="text-gray-600 leading-relaxed">{item.use}</p>
+    <div className="page">
+      <Link to={sample ? DEMO_PATH : "/"} className="link inline-flex min-h-[44px] items-center">Back to medicines</Link>
+      <div className="mt-3 grid gap-6 lg:grid-cols-[1.25fr_1fr] lg:gap-10">
+        <div>
+          <MedicinePhoto src={item.photoUrl} name={item.name} className="h-72 w-full rounded-xl md:h-[430px]" />
+        </div>
+        <div>
+          <Status value={status} />
+          <h1 className="mt-3 [overflow-wrap:anywhere]">{item.name}</h1>
+          <p className="mt-3 text-lg text-muted">{item.use}</p>
 
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div className="metric-card">
-              <p>MRP</p>
-              <strong>₹{item.mrp}</strong>
-            </div>
-            <div className="metric-card">
-              <p>Quantity</p>
-              <strong>{item.quantity}</strong>
-            </div>
-            <div className="metric-card">
-              <p>Expiry</p>
-              <strong>{exp.toLocaleDateString()}</strong>
-            </div>
-          </div>
+          <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5">
+            <div><dt className="text-sm text-muted">Expiry</dt><dd><Expiry date={item.expiry} /></dd></div>
+            <div><dt className="text-sm text-muted">Quantity</dt><dd className="font-semibold">{item.quantity}</dd></div>
+            <div><dt className="text-sm text-muted">Condition</dt><dd className="font-semibold">{conditionLabel(item.condition)}</dd></div>
+            <div><dt className="text-sm text-muted">Printed price (MRP)</dt><dd className="font-semibold">₹{item.mrp.toLocaleString("en-IN")}</dd></div>
+          </dl>
 
-          <div className="rounded-2xl bg-slate-50/80 border border-dashed border-gray-200 p-4 text-sm">
-            <p className="font-semibold text-gray-800">Condition</p>
-            <p className="text-gray-600 capitalize">{item.condition.replace("-", " ")}</p>
-          </div>
-        </section>
+          <div className="panel mt-7 space-y-4">
+            <p>
+              <span className="text-3xl font-semibold">{rupees(price)}</span>{" "}
+              <span className="text-muted">{user?.role === "ngo" ? "for approved NGOs" : "to pay the donor at pickup"}</span>
+            </p>
+            {error && <Notice>{error}</Notice>}
 
-        <aside className="card p-6 space-y-5">
-          <div>
-            <p className="text-sm text-gray-500">Your contribution</p>
-            <div className="flex items-end justify-between">
-              <div>
-                <p className="text-3xl font-bold">₹{price}</p>
-                <p className="text-xs text-gray-500">{user?.role === "ngo" ? "Subsidised for NGOs" : "30% of donor MRP"}</p>
-              </div>
-              {user?.role === "ngo" && (
-                <span className="badge bg-emerald-100 text-emerald-700">NGO benefit</span>
-              )}
-            </div>
+            {sample ? (
+              tried ? (
+                <>
+                  <Notice tone="success">
+                    <strong>Reserved for you until {dateTime(reservationDeadline(tried))}.</strong> On a real listing, the donor's email appears here so you can arrange pickup.
+                  </Notice>
+                  <button className="btn btn-quiet w-full" onClick={() => setTried(null)}>Cancel reservation</button>
+                </>
+              ) : (
+                <button className="btn btn-primary w-full" onClick={() => setTried(new Date())}>Try reserving</button>
+              )
+            ) : held ? (
+              <>
+                <Notice tone="success">
+                  <strong>Reserved for you{item.reservedAt ? ` until ${dateTime(reservationDeadline(item.reservedAt))}` : ""}.</strong>{" "}
+                  {emailed ? "We've told the donor by email. Write to them to agree a time and place." : "Email the donor to arrange pickup."}
+                </Notice>
+                {item.ownerEmail && <a href={mail} className="btn btn-primary w-full [overflow-wrap:anywhere]">Email {item.ownerEmail}</a>}
+                <button className="btn btn-quiet w-full" disabled={busy} onClick={() => run(() => releaseMedicine(item.id), "Couldn't cancel. Try again.")}>
+                  {busy ? "Cancelling…" : "Cancel reservation"}
+                </button>
+              </>
+            ) : mine ? (
+              <Link to="/dashboard" className="btn btn-quiet w-full">Manage your listing</Link>
+            ) : status !== "available" ? (
+              <p className="text-muted">This medicine can't be reserved right now.</p>
+            ) : user ? (
+              <button className="btn btn-primary w-full" disabled={busy} onClick={() => run(async () => setEmailed(await reserveMedicine(item.id, user)), "Couldn't reserve this medicine. Try again.")}>
+                {busy ? "Reserving…" : "Reserve for 24 hours"}
+              </button>
+            ) : (
+              <Link to="/login" state={{ from: `/item/${item.id}` }} className="btn btn-primary w-full">Log in to reserve</Link>
+            )}
+            {sample && <p className="text-sm font-semibold text-amber">This is a sample, so nothing is really reserved.</p>}
+            <p className="text-sm text-muted">Check the seal and expiry date when you meet. Care Connect only introduces donors and seekers.</p>
           </div>
-
-          <div className="rounded-2xl border border-gray-200 p-4 text-sm space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-gray-500">Donor email</span>
-              <a className="text-primary font-semibold" href={`mailto:${item.ownerEmail}`}>{item.ownerEmail || "—"}</a>
-            </div>
-            <p className="text-xs text-gray-400">Share polite pickup message after reserving.</p>
-          </div>
-
-          <div className="space-y-3">
-            <button
-              onClick={reserve}
-              disabled={!isAvailable || !user || reserving}
-              className="btn btn-primary w-full"
-            >
-              {isAvailable ? (reserving ? "Reserving…" : "Reserve medicine") : "Not available"}
-            </button>
-            <button onClick={() => nav(-1)} className="btn w-full">Back to results</button>
-            {!user && <p className="text-center text-sm text-gray-500">Login to reserve this medicine.</p>}
-          </div>
-
-          <div className="rounded-2xl bg-slate-50/70 border border-dashed border-gray-300 p-4 text-xs text-gray-500">
-            Check strip seal and expiry during handover. Care Connect only introduces donors and seekers.
-          </div>
-        </aside>
+        </div>
       </div>
     </div>
   );

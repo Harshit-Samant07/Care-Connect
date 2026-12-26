@@ -1,120 +1,90 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { Field, Notice } from "../components/ui";
+import { isWebUrl } from "../lib/accountForm";
+import { errorMessage } from "../lib/errors";
 import { useAuth } from "../state/auth";
 
 export default function Profile() {
-  const { user, deleteAccount, logout } = useAuth();
+  const { user, deleteAccount } = useAuth();
   const nav = useNavigate();
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [password, setPassword] = useState("");
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!user) return null;
+  const approved = user.role === "ngo";
+  const ngo = user.ngo;
 
-  const title = user.displayName || user.email || "";
-  const initials = title.trim().slice(0, 1).toUpperCase() || "U";
-
-  const handleDelete = async () => {
+  async function remove(e: FormEvent) {
+    e.preventDefault();
     setError(null);
-    const ok = window.confirm(
-      "Delete your account permanently? This cannot be undone. You may be asked to log in again to confirm."
-    );
-    if (!ok) return;
-    setIsDeleting(true);
+    setDeleting(true);
     try {
-      await deleteAccount();
+      await deleteAccount(password);
       nav("/", { replace: true });
-    } catch (e) {
-      const err = e as { code?: string; message?: string };
-      if (err?.code === "auth/requires-recent-login") {
-        setError("Please log in again, then try deleting your account.");
-      } else {
-        setError(err?.message || "Failed to delete account. Try again later.");
-      }
-    } finally {
-      setIsDeleting(false);
+    } catch (err) {
+      setError(
+        (err as { code?: string })?.code === "auth/invalid-credential"
+          ? "That password isn't right."
+          : errorMessage(err, "Couldn't delete your account. Try again.")
+      );
+      setDeleting(false);
     }
-  };
+  }
+
+  const facts: [string, string | undefined | null][] = [
+    ["Email", user.email],
+    ["Account type", approved ? "Approved NGO" : ngo ? "Seeker, NGO approval pending" : user.role === "seeker" ? "Donor and seeker" : user.role],
+    ["What you pay", approved ? "Nothing, medicines are free for you" : "30% of the printed price"],
+  ];
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <section className="card p-6 sm:p-8 flex flex-col gap-6 sm:flex-row sm:items-center">
-        <div className="h-20 w-20 rounded-3xl bg-gradient-to-br from-primary/10 to-primary/5 text-primary flex items-center justify-center font-semibold text-2xl">
-          {initials}
-        </div>
-        <div className="flex-1 space-y-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-2xl font-semibold">{user.displayName || "Your profile"}</h1>
-            <span className="badge bg-primary/10 text-primary capitalize">{user.role || "seeker"}</span>
-          </div>
-          <p className="text-gray-500">{user.email}</p>
-          {user.ngo && <p className="text-sm text-emerald-600 font-medium">NGO verified • {user.ngo.orgName}</p>}
-        </div>
-        <button onClick={() => nav(-1)} className="btn w-full sm:w-auto">Back</button>
-      </section>
+    <div className="page max-w-3xl space-y-6">
+      <h1 className="[overflow-wrap:anywhere]">{user.displayName || "Your profile"}</h1>
 
-      <section className="grid gap-4 sm:grid-cols-2">
-        <div className="card p-5 space-y-2">
-          <p className="text-xs uppercase tracking-[0.3em] text-gray-400">Role</p>
-          <p className="text-xl font-semibold capitalize">{user.role || "seeker"}</p>
-          <p className="text-sm text-gray-500">Seekers can reserve medicines. NGO roles get 100% subsidy.</p>
-        </div>
-        <div className="card p-5 space-y-2">
-          <p className="text-xs uppercase tracking-[0.3em] text-gray-400">Account status</p>
-          <p className="text-xl font-semibold">Active</p>
-          <p className="text-sm text-gray-500">Securely logged in on this device.</p>
-        </div>
-      </section>
+      <dl className="panel space-y-4">
+        {facts.map(([k, v]) => (
+          <div key={k} className="sm:grid sm:grid-cols-[180px_1fr]"><dt className="text-muted">{k}</dt><dd className="font-semibold [overflow-wrap:anywhere]">{v || "Not given"}</dd></div>
+        ))}
+      </dl>
 
-      {user.ngo && (
-        <section className="card p-6 space-y-4">
-          <div className="section-heading">
-            <h2>NGO details</h2>
-            <p>We verified this information when approving your NGO access.</p>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2 text-sm">
-            <div>
-              <p className="text-gray-500">Organization</p>
-              <p className="font-medium">{user.ngo.orgName}</p>
-            </div>
-            <div>
-              <p className="text-gray-500">Registration number</p>
-              <p className="font-medium">{user.ngo.regNo}</p>
-            </div>
-            <div className="sm:col-span-2">
-              <p className="text-gray-500">Address</p>
-              <p className="font-medium">{user.ngo.address}</p>
-            </div>
-            {user.ngo.website && (
-              <div>
-                <p className="text-gray-500">Website</p>
-                <a className="text-primary font-semibold" href={user.ngo.website} target="_blank" rel="noreferrer">{user.ngo.website}</a>
+      {ngo && (
+        <section className="panel">
+          <h2>Organisation</h2>
+          {!approved && <div className="mt-4"><Notice tone="info">An admin still needs to approve your organisation. You'll pay the seeker price until then.</Notice></div>}
+          <dl className="mt-5 space-y-4">
+            {([["Name", ngo.orgName], ["Registration number", ngo.regNo], ["Address", ngo.address], ["Contact", ngo.contact]] as const).filter(([, v]) => v).map(([k, v]) => (
+              <div key={k} className="sm:grid sm:grid-cols-[180px_1fr]"><dt className="text-muted">{k}</dt><dd className="font-semibold [overflow-wrap:anywhere]">{v}</dd></div>
+            ))}
+            {ngo.website && (
+              <div className="sm:grid sm:grid-cols-[180px_1fr]">
+                <dt className="text-muted">Website</dt>
+                <dd className="[overflow-wrap:anywhere]">{isWebUrl(ngo.website) ? <a className="link" href={ngo.website} target="_blank" rel="noreferrer">{ngo.website}</a> : ngo.website}</dd>
               </div>
             )}
-            {user.ngo.contact && (
-              <div>
-                <p className="text-gray-500">Contact</p>
-                <p className="font-medium">{user.ngo.contact}</p>
-              </div>
-            )}
-          </div>
+          </dl>
         </section>
       )}
 
-      {error && <div className="card border-red-200 bg-red-50 text-red-700 p-4 text-sm">{error}</div>}
-
-      <section className="card p-6 space-y-4">
-        <div className="section-heading">
-          <h2>Account controls</h2>
-        </div>
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <button onClick={async ()=>{ await logout(); nav("/", { replace: true }); }} className="btn btn-secondary flex-1">
-            Logout
-          </button>
-          <button onClick={handleDelete} disabled={isDeleting} className="btn btn-danger flex-1">
-            {isDeleting ? "Deleting…" : "Delete account"}
-          </button>
-        </div>
-        <p className="text-xs text-gray-500">Deleting your account removes donations and reservations tied to your ID.</p>
+      <section className="panel">
+        <h2>Delete account</h2>
+        <p className="mt-2 text-muted">This removes your profile and every medicine you've listed, and releases anything you've reserved. It can't be undone.</p>
+        {!confirming ? (
+          <button className="btn btn-quiet mt-5" onClick={() => setConfirming(true)}>Delete my account</button>
+        ) : (
+          <form onSubmit={remove} className="mt-5 space-y-4">
+            {user.usesPassword
+              ? <Field label="Enter your password to confirm"><input type="password" className="input" autoComplete="current-password" required autoFocus value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+              : <p>Google will ask you to confirm it's you.</p>}
+            {error && <Notice>{error}</Notice>}
+            <div className="flex flex-wrap gap-3">
+              <button className="btn btn-danger" disabled={deleting}>{deleting ? "Deleting…" : "Delete permanently"}</button>
+              <button type="button" className="btn btn-quiet" disabled={deleting} onClick={() => { setConfirming(false); setPassword(""); setError(null); }}>Keep my account</button>
+            </div>
+          </form>
+        )}
       </section>
     </div>
   );

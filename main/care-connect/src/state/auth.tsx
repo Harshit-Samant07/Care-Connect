@@ -1,135 +1,146 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { auth } from "../lib/firebase";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
   GoogleAuthProvider,
-  signInWithPopup,
+  onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
+  signInWithEmailAndPassword,
   signOut,
   updateProfile,
-  deleteUser,
+  type User,
 } from "firebase/auth";
-import { doc, getDoc, setDoc, serverTimestamp, deleteDoc } from "firebase/firestore";
-import { db } from "../lib/firebase";
+import {
+  collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, where,
+} from "firebase/firestore";
 import { Navigate, useLocation } from "react-router-dom";
-
-type NGOInfo = {
-  orgName: string;
-  regNo: string;
-  address: string;
-  website?: string;
-  contact?: string;
-};
+import { auth, db } from "../lib/firebase";
+import { profileFields, type NGOInfo } from "../lib/accountForm";
+import { ADMIN_UID } from "../lib/config";
+import { report } from "../lib/report";
+import { releaseMedicine } from "../lib/reservations";
 
 type CCUser = {
   uid: string;
   email?: string | null;
   displayName?: string | null;
-  role?: "donor" | "ngo" | "seeker" | "admin";
+  role: "donor" | "ngo" | "seeker" | "admin";
   ngo?: NGOInfo;
+  usesPassword: boolean;
 };
 
 type AuthCtx = {
-  user: CCUser | null | undefined; // undefined = loading
-  signup: (params: {
-    email: string;
-    password: string;
-    name?: string;
-    isNgo?: boolean;
-    ngo?: NGOInfo;
-  }) => Promise<void>;
+  user: CCUser | null | undefined; // undefined = still checking
+  signup: (p: { email: string; password: string; name: string; ngo?: NGOInfo }) => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
-  deleteAccount: () => Promise<void>;
+  deleteAccount: (password: string) => Promise<void>;
 };
 
 const Ctx = createContext<AuthCtx | null>(null);
 
+/** Reads the profile, creating it or filling blanks if needed. */
+async function loadUser(fb: User): Promise<CCUser> {
+  const base: CCUser = {
+    uid: fb.uid,
+    email: fb.email,
+    displayName: fb.displayName,
+    role: "seeker",
+    usesPassword: fb.providerData.some((p) => p.providerId === "password"),
+  };
+  try {
+    const ref = doc(db, "users", fb.uid);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, { ...profileFields(fb.displayName ?? "", fb.email ?? ""), createdAt: serverTimestamp() });
+      return base;
+    }
+    const data = snap.data();
+    const blanks: Record<string, string> = {};
+    if (!data.name && fb.displayName) blanks.name = fb.displayName;
+    if (!data.displayName && fb.displayName) blanks.displayName = fb.displayName;
+    if (!data.email && fb.email) blanks.email = fb.email;
+    if (Object.keys(blanks).length) await setDoc(ref, blanks, { merge: true });
+    return { ...base, role: data.role ?? "seeker", ngo: data.ngo as NGOInfo | undefined };
+  } catch (e) {
+    // They are signed in even if the profile can't be read; don't leave the app stuck loading.
+    report(e);
+    return base;
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<CCUser | null | undefined>(undefined);
+  // While signing up, signup() sets the user itself once the profile is saved.
+  const signingUp = useRef(false);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) { setUser(null); return; }
+  useEffect(
+    () =>
+      onAuthStateChanged(auth, async (fb) => {
+        if (signingUp.current) return;
+        if (!fb) {
+          setUser(null);
+          return;
+        }
+        const next = await loadUser(fb);
+        if (auth.currentUser?.uid === fb.uid) setUser(next);
+      }),
+    []
+  );
 
-      // ensure profile doc exists
-      const ref = doc(db, "users", fbUser.uid);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        await setDoc(ref, {
-          displayName: fbUser.displayName ?? "",
-          name: fbUser.displayName ?? "",
-          email: fbUser.email ?? "",
-          role: "seeker",
-          createdAt: serverTimestamp(),
-        });
-      }
-      const data = snap.exists() ? snap.data() : undefined;
-      // Auto-heal missing name/displayName/email on login
-      const needName = !data?.name || String(data?.name).trim() === "";
-      const needDisplay = !data?.displayName || String(data?.displayName).trim() === "";
-      const needEmail = !data?.email || String(data?.email).trim() === "";
-      if (snap.exists() && (needName || needDisplay || needEmail)) {
-        await setDoc(ref, {
-          ...(needName ? { name: fbUser.displayName ?? "" } : {}),
-          ...(needDisplay ? { displayName: fbUser.displayName ?? "" } : {}),
-          ...(needEmail ? { email: fbUser.email ?? "" } : {}),
-        }, { merge: true });
-      }
-      const role = (data?.role ?? "seeker") as CCUser["role"];
-      setUser({
-        uid: fbUser.uid,
-        email: fbUser.email,
-        displayName: fbUser.displayName,
-        role,
-        ngo: (data?.ngo as NGOInfo | undefined) ?? undefined,
-      });
-    });
-    return () => unsub();
-  }, []);
-
-  const value = useMemo<AuthCtx>(() => ({
-    user,
-    async signup({ email, password, name, isNgo, ngo }) {
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
-      if (name) await updateProfile(cred.user, { displayName: name });
-      // create/update user profile doc with role + NGO details (if provided)
-      const ref = doc(db, "users", cred.user.uid);
-      await setDoc(ref, {
-        displayName: name ?? cred.user.displayName ?? "",
-        name: name ?? cred.user.displayName ?? "",
-        email: cred.user.email ?? email,
-        role: isNgo ? "ngo" : "seeker",
-        ngo: isNgo ? ngo : undefined,
-        createdAt: serverTimestamp(),
-      }, { merge: true });
-    },
-    async login(email, password) {
-      await signInWithEmailAndPassword(auth, email, password);
-    },
-    async loginWithGoogle() {
-      const provider = new GoogleAuthProvider();
-      await signInWithPopup(auth, provider);
-    },
-    async logout() { await signOut(auth); },
-    async deleteAccount() {
-      const current = auth.currentUser;
-      if (!current) throw new Error("Not signed in");
-      const uid = current.uid;
-      // Try deleting auth user first (may require recent login)
-      await deleteUser(current);
-      // Best-effort delete of profile doc
-      try {
-        await deleteDoc(doc(db, "users", uid));
-      } catch {
-        // ignore firestore cleanup errors
-      }
-      // onAuthStateChanged will set user to null afterward
-    },
-  }), [user]);
+  const value = useMemo<AuthCtx>(
+    () => ({
+      user,
+      async signup({ email, password, name, ngo }) {
+        signingUp.current = true;
+        try {
+          const { user: fb } = await createUserWithEmailAndPassword(auth, email, password);
+          try {
+            await updateProfile(fb, { displayName: name });
+            await setDoc(doc(db, "users", fb.uid), { ...profileFields(name, email, ngo), createdAt: serverTimestamp() });
+          } catch (e) {
+            // Don't leave a half-made account that blocks a second try.
+            await deleteUser(fb).catch(() => {});
+            throw e;
+          }
+          setUser(await loadUser(fb));
+        } finally {
+          signingUp.current = false;
+        }
+      },
+      async login(email, password) {
+        await signInWithEmailAndPassword(auth, email, password);
+      },
+      async logout() {
+        await signOut(auth);
+      },
+      async deleteAccount(password) {
+        const fb = auth.currentUser;
+        if (!fb) throw new Error("You're not signed in.");
+        // Confirm identity first: once the login is gone, nothing else can be cleaned up.
+        if (user?.usesPassword) {
+          await reauthenticateWithCredential(fb, EmailAuthProvider.credential(fb.email ?? "", password));
+        } else {
+          await reauthenticateWithPopup(fb, new GoogleAuthProvider());
+        }
+        const medicines = collection(db, "medicines");
+        const [owned, taken] = await Promise.all([
+          getDocs(query(medicines, where("ownerId", "==", fb.uid))),
+          getDocs(query(medicines, where("reservedBy", "==", fb.uid))),
+        ]);
+        await Promise.all([
+          ...taken.docs.filter((d) => d.data().status === "reserved").map((d) => releaseMedicine(d.id)),
+          ...owned.docs.map((d) => deleteDoc(d.ref)),
+        ]);
+        await deleteDoc(doc(db, "users", fb.uid));
+        await deleteUser(fb);
+      },
+    }),
+    [user]
+  );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
@@ -140,11 +151,12 @@ export function useAuth() {
   return ctx;
 }
 
-// Protect pages that require login
-export function Protected({ children }: { children: React.ReactNode }) {
+/** Pages that need a login, or the admin account. */
+export function Protected({ children, admin }: { children: React.ReactNode; admin?: boolean }) {
   const { user } = useAuth();
   const loc = useLocation();
-  if (user === undefined) return <div>Loading...</div>;
-  if (user === null) return <Navigate to="/login" state={{ from: loc }} replace />;
+  if (user === undefined) return <p className="page-note" role="status">Checking your login…</p>;
+  if (user === null) return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
+  if (admin && user.uid !== ADMIN_UID) return <p className="page-note">Only the Care Connect admin can open this page.</p>;
   return <>{children}</>;
 }

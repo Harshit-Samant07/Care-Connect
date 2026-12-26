@@ -1,49 +1,57 @@
-import {
-  collection,
-  getDocs,
-  updateDoc,
-  doc,
-  Timestamp,
-  where,
-  query,
-} from "firebase/firestore";
+import { collection, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { db } from "./firebase";
+import { ADMIN_UID } from "./config";
+import { parseMedicine, toDate, upkeepFor, type Medicine } from "./medicine";
+import { releaseMedicine } from "./reservations";
 
 /**
- * Called at app start (or when admin visits /admin)
- * - marks expired medicines as "expired"
- * - releases reservations older than 24 h
+ * Marks expired listings and releases reservations older than 24 hours.
+ * scripts/cleanup does this every hour. This is the backup for when that job is
+ * late or not set up: each signed-in person tidies the listings the security
+ * rules let them change, and the admin tidies everything.
  */
-export async function runMaintenance() {
-  const now = new Date();
-  const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+export async function runMaintenance(uid: string) {
+  const isAdmin = uid === ADMIN_UID;
+  const medicines = collection(db, "medicines");
+  const [owned, taken] = await Promise.all([
+    getDocs(isAdmin ? medicines : query(medicines, where("ownerId", "==", uid))),
+    getDocs(query(medicines, where("reservedBy", "==", uid))),
+  ]);
 
-  // 1️⃣ Expire old medicines
-  const medsSnap = await getDocs(collection(db, "medicines"));
-  for (const m of medsSnap.docs) {
-    const d: any = m.data();
-    const expiry: Date =
-      d.expiry instanceof Timestamp ? d.expiry.toDate() : new Date(d.expiry);
-    if (expiry <= now && d.status !== "expired") {
-      await updateDoc(doc(db, "medicines", m.id), { status: "expired" });
+  const mine = owned.docs.map((d) => parseMedicine(d.id, d.data()));
+  await fillReservedAt(mine, uid, isAdmin);
+
+  const jobs: Promise<void>[] = [];
+  const handled = new Set<string>();
+  for (const m of mine) {
+    handled.add(m.id);
+    const action = upkeepFor(m);
+    if (action === "expire") {
+      jobs.push(updateDoc(doc(db, "medicines", m.id), { status: "expired", reservedBy: null }));
+    } else if (action === "release") {
+      jobs.push(releaseMedicine(m.id));
     }
   }
+  for (const d of taken.docs) {
+    if (handled.has(d.id)) continue;
+    if (upkeepFor(parseMedicine(d.id, d.data())) === "release") jobs.push(releaseMedicine(d.id));
+  }
+  await Promise.allSettled(jobs);
+}
 
-  // 2️⃣ Release stale reservations (>24 h)
-  const resSnap = await getDocs(
-    query(collection(db, "reservations"), where("status", "==", "active"))
-  );
-  for (const r of resSnap.docs) {
-    const d: any = r.data();
-    const created: Date =
-      d.createdAt instanceof Timestamp ? d.createdAt.toDate() : new Date(d.createdAt);
-    if (created < cutoff) {
-      await updateDoc(doc(db, "reservations", r.id), { status: "expired" });
-      if (d.medicineId) {
-        await updateDoc(doc(db, "medicines", d.medicineId), { status: "available" });
+/** Older listings didn't store reservedAt; take it from the reservation record. */
+async function fillReservedAt(list: Medicine[], uid: string, isAdmin: boolean) {
+  const undated = list.filter((m) => m.status === "reserved" && !m.reservedAt);
+  if (undated.length === 0) return;
+  const reservations = collection(db, "reservations");
+  const snap = await getDocs(isAdmin ? reservations : query(reservations, where("donorId", "==", uid)));
+  for (const m of undated) {
+    for (const r of snap.docs) {
+      const data = r.data();
+      const at = toDate(data.createdAt);
+      if (data.medicineId === m.id && data.takerId === m.reservedBy && at && (!m.reservedAt || at > m.reservedAt)) {
+        m.reservedAt = at;
       }
     }
   }
-
-  console.log("✅ Maintenance completed");
 }

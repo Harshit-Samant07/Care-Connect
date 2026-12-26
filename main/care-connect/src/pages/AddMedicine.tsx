@@ -1,49 +1,54 @@
-import { useForm, type SubmitHandler } from "react-hook-form";
+import { useEffect, useState } from "react";
+import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useEffect, useState } from "react";
 import { addDoc, collection, serverTimestamp } from "firebase/firestore";
-import { db } from "../lib/firebase";
-import { useAuth } from "../state/auth";
-import LocationPicker from "../components/LocationPicker";
 import { geohashForLocation } from "geofire-common";
-import { seekerPrice } from "../lib/price";
 import { useNavigate } from "react-router-dom";
+import LocationPicker from "../components/LocationPicker";
+import { Field, Notice } from "../components/ui";
 import { uploadToCloudinary } from "../lib/cloudinary";
+import { cloudinaryConfig } from "../lib/config";
+import { db } from "../lib/firebase";
+import { errorMessage } from "../lib/errors";
+import { conditionOptions, rupees } from "../lib/format";
+import type { Coords } from "../lib/geo";
+import { seekerPrice } from "../lib/price";
+import { useAuth } from "../state/auth";
 
-
-const CLOUD_NAME = import.meta.env.VITE_CLOUD_NAME as string | undefined;
-const CLOUD_PRESET = import.meta.env.VITE_CLOUD_PRESET as string | undefined;
+/** A pack is good through the end of its expiry day, in the donor's time zone. */
+const endOfDay = (day: string) => new Date(`${day}T23:59:59`);
 
 const schema = z.object({
-  name: z.string().min(2, "Enter medicine name"),
-  use: z.string().min(2, "Short description"),
-  mrp: z.number().positive("Enter valid MRP"),
-  expiry: z.string().refine((v)=>!Number.isNaN(Date.parse(v)), "Pick a date"),
-  quantity: z.number().int().positive(),
-  condition: z.enum(["sealed","unopened","strip-intact"]),
-  // location handled separately
+  name: z.string().trim().min(2, "Enter the medicine's name"),
+  use: z.string().trim().min(2, "Say what it's for"),
+  mrp: z.number("Enter the printed price").positive("Enter the printed price"),
+  expiry: z.string().min(1, "Pick the expiry date")
+    .refine((v) => !v || endOfDay(v).getTime() > Date.now(), "Expired medicine can't be listed"),
+  quantity: z.number("Enter how many").int("Use a whole number").positive("Enter at least 1"),
+  condition: z.enum(["sealed", "unopened", "strip-intact"]),
 });
-
 type FormValues = z.infer<typeof schema>;
+
+const PHOTO_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const MAX_PHOTO = 4 * 1024 * 1024;
 
 export default function AddMedicine() {
   const { user } = useAuth();
   const nav = useNavigate();
-  const [loc, setLoc] = useState<{lat:number; lng:number}>({ lat: 0, lng: 0 });
+  const [loc, setLoc] = useState<Coords | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [photoError, setPhotoError] = useState<string>();
+  const [locError, setLocError] = useState<string>();
+  const [saveError, setSaveError] = useState<string>();
 
-  const { register, handleSubmit, formState: { errors } } = useForm<FormValues>({
+  const { register, handleSubmit, watch, formState: { errors, isSubmitting } } = useForm<FormValues>({
     resolver: zodResolver(schema),
-    defaultValues: {
-      condition: "sealed",
-      quantity: 1,
-    },
+    defaultValues: { name: "", use: "", expiry: "", condition: "sealed", quantity: 1 },
   });
+  const mrp = watch("mrp");
 
-  // Manage preview URL lifecycle
   useEffect(() => {
     if (!file) { setPreviewUrl(null); return; }
     const url = URL.createObjectURL(file);
@@ -51,181 +56,106 @@ export default function AddMedicine() {
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
-  if (!user) return <div>Login required.</div>;
+  function pick(next?: File) {
+    if (!next) return;
+    if (!PHOTO_TYPES.includes(next.type)) { setPhotoError("Use a JPG, PNG or WebP photo"); return; }
+    if (next.size > MAX_PHOTO) { setPhotoError("That photo is over 4 MB. Choose a smaller one"); return; }
+    setPhotoError(undefined);
+    setFile(next);
+  }
 
-  const onSubmit: SubmitHandler<FormValues> = async (values) => {
-    if (!user) { alert("Login required."); return; }
-    if (!loc || !loc.lat || !loc.lng) {
-      alert("Please set a valid location (lat/lng).");
+  function checkExtras() {
+    setPhotoError(file ? undefined : "Add a photo of the pack");
+    setLocError(loc ? undefined : "Set where the medicine can be collected");
+    return !!file && !!loc;
+  }
+
+  async function submit(v: FormValues) {
+    setSaveError(undefined);
+    if (!checkExtras() || !user || !file || !loc) return;
+    const { cloudName, preset } = cloudinaryConfig;
+    if (!cloudName || !preset) {
+      setSaveError("Photo upload isn't set up. Add VITE_CLOUD_NAME and VITE_CLOUD_PRESET to .env.");
       return;
     }
-    if (new Date(values.expiry).getTime() <= Date.now()) {
-      alert("Expiry must be in the future.");
-      return;
-    }
-
-    setSubmitting(true);
     try {
-      // Require image file and upload to Cloudinary
-      if (!file) {
-        alert("Please choose an image file.");
-        setSubmitting(false);
-        return;
-      }
-      if (!CLOUD_NAME || !CLOUD_PRESET) {
-        alert("Image upload requires Cloudinary config. Please set VITE_CLOUD_NAME and VITE_CLOUD_PRESET.");
-        setSubmitting(false);
-        return;
-      }
-      const photoUrl = await uploadToCloudinary(file, CLOUD_NAME, CLOUD_PRESET);
-
-      const geohash = geohashForLocation([loc.lat, loc.lng]);
-      const priceForSeeker = seekerPrice(values.mrp);
-
+      const photoUrl = await uploadToCloudinary(file, cloudName, preset);
       await addDoc(collection(db, "medicines"), {
         ownerId: user.uid,
         ownerEmail: user.email ?? "",
-        name: values.name,
-        use: values.use,
-        mrp: values.mrp,
-        priceForSeeker,
-        expiry: new Date(values.expiry),
-        quantity: values.quantity,
-        condition: values.condition,
+        name: v.name,
+        use: v.use,
+        mrp: v.mrp,
+        priceForSeeker: seekerPrice(v.mrp),
+        expiry: endOfDay(v.expiry),
+        quantity: v.quantity,
+        condition: v.condition,
         photoUrl,
-        location: { lat: loc.lat, lng: loc.lng },
-        geohash,
+        location: loc,
+        geohash: geohashForLocation([loc.lat, loc.lng]),
         status: "available",
         createdAt: serverTimestamp(),
       });
-
-      alert("Medicine listed!");
-      nav("/dashboard");
-    } catch (e: unknown) {
-      console.error(e);
-      const msg = e instanceof Error ? e.message : "Failed to save";
-      alert(msg);
-    } finally {
-      setSubmitting(false);
+      nav("/dashboard", { state: { listed: v.name } });
+    } catch (e) {
+      setSaveError(errorMessage(e, "Couldn't list this medicine. Try again."));
     }
   }
 
   return (
-    <div className="space-y-8">
-      <div className="card grid gap-8 lg:grid-cols-[1.2fr,0.8fr] p-6 lg:p-10">
-        <div>
-          <p className="uppercase text-xs tracking-[0.4em] text-gray-400">List a donation</p>
-          <h1 className="text-3xl lg:text-4xl font-bold mt-3">Share unused medicine in under two minutes.</h1>
-          <p className="text-gray-500 mt-4 leading-relaxed">Capture the pack photo, choose the pickup pin on campus, and we will auto-calc subsidised seeker price. Expired medicines are declined.</p>
-        </div>
-        <div className="rounded-2xl bg-slate-50/70 border border-dashed border-gray-300 p-5 space-y-3">
-          <p className="font-semibold">Checklist before listing</p>
-          <ul className="text-sm text-gray-500 space-y-2 list-disc pl-5">
-            <li>Sealed packs with &gt; 30 days validity.</li>
-            <li>Include dosage + quantity in description.</li>
-            <li>Keep medicine handy for swift handover.</li>
-          </ul>
-        </div>
-      </div>
+    <div className="page max-w-3xl">
+      <h1>Donate medicine</h1>
+      <p className="mt-3 max-w-xl text-lg text-muted">Only list packs that are sealed and in date. Your email is shown to the person who reserves it.</p>
 
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-8">
-        <section className="card p-6 space-y-6">
-          <div className="section-heading">
-            <h2>Listing details</h2>
-          </div>
-          <div className="grid gap-4">
-            <div>
-              <label className="block text-sm font-medium">Medicine name</label>
-              <input {...register("name")} className="mt-1 form-input" placeholder="Paracetamol 650" />
-              {errors.name && <p className="text-red-600 text-sm">{errors.name.message}</p>}
-            </div>
-            <div>
-              <label className="block text-sm font-medium">Use / Description</label>
-              <textarea {...register("use")} className="mt-1 form-input" rows={3} placeholder="Fever reducer · 2 unopened strips" />
-              {errors.use && <p className="text-red-600 text-sm">{errors.use.message}</p>}
-            </div>
+      <form onSubmit={handleSubmit(submit, checkExtras)} noValidate className="mt-8 space-y-5">
+        <section className="panel space-y-5">
+          <h2>The medicine</h2>
+          <Field label="Name and strength" error={errors.name?.message}><input {...register("name")} className="input" placeholder="Paracetamol 650" /></Field>
+          <Field label="What it's for" error={errors.use?.message} hint="Include the dosage and what's in the pack">
+            <textarea {...register("use")} rows={3} className="input py-3" placeholder="Fever and pain. Two unopened strips of 10" />
+          </Field>
+          <div className="grid gap-5 sm:grid-cols-2">
+            <Field label="Expiry date" error={errors.expiry?.message}><input type="date" {...register("expiry")} className="input" /></Field>
+            <Field label="Condition"><select {...register("condition")} className="input">{conditionOptions.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+            <Field label="Quantity" error={errors.quantity?.message}><input type="number" min={1} {...register("quantity", { valueAsNumber: true })} className="input" /></Field>
+            <Field
+              label="Printed price, MRP (₹)"
+              error={errors.mrp?.message}
+              hint={mrp > 0 ? `Seekers pay ${rupees(seekerPrice(mrp))}. Approved NGOs pay nothing` : "Seekers pay 30% of this"}
+            >
+              <input type="number" min={0} step="any" {...register("mrp", { valueAsNumber: true })} className="input" />
+            </Field>
           </div>
         </section>
 
-        <section className="card p-6 space-y-6">
-          <div className="section-heading">
-            <h2>Condition & pricing</h2>
-          </div>
-          <div className="grid gap-4 md:grid-cols-3">
-            <div>
-              <label className="block text-sm font-medium">MRP (₹)</label>
-              <input type="number" step="1" {...register("mrp", { valueAsNumber: true })} className="mt-1 form-input" />
-              {errors.mrp && <p className="text-red-600 text-sm">{errors.mrp.message}</p>}
-            </div>
-            <div>
-              <label className="block text-sm font-medium">Seeker price (auto)</label>
-              <div className="mt-1 h-11 rounded-xl bg-slate-50 flex items-center px-4 text-sm text-gray-500 border border-dashed border-gray-200">30% of MRP</div>
-            </div>
-            <div>
-              <label className="block text-sm font-medium">Quantity</label>
-              <input type="number" {...register("quantity", { valueAsNumber: true })} className="mt-1 form-input" />
-              {errors.quantity && <p className="text-red-600 text-sm">{errors.quantity.message}</p>}
-            </div>
-          </div>
-
-          <div className="grid md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium">Expiry date</label>
-              <input type="date" {...register("expiry")} className="mt-1 form-input" />
-              {errors.expiry && <p className="text-red-600 text-sm">{errors.expiry.message}</p>}
-            </div>
-            <div>
-              <label className="block text-sm font-medium">Condition</label>
-              <select {...register("condition")} className="mt-1 form-input">
-                <option value="sealed">Sealed blister</option>
-                <option value="unopened">Opened pack</option>
-                <option value="strip-intact">Strip intact</option>
-              </select>
-            </div>
-          </div>
-        </section>
-
-        <section className="card p-6 space-y-6">
-          <div className="section-heading">
-            <h2>Photos</h2>
-            <p>Upload at least one clear picture</p>
-          </div>
-          <div className="grid gap-4 md:grid-cols-2">
-            <label className="rounded-2xl border-2 border-dashed border-gray-300 p-6 text-center cursor-pointer hover:border-primary transition">
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={(e)=>setFile(e.target.files?.[0] ?? null)}
-                className="hidden"
-              />
-              <p className="font-semibold">Drop a file or click to upload</p>
-              <p className="text-sm text-gray-500 mt-1">JPG/PNG/WebP · max 4MB</p>
-              {file && <p className="text-xs text-primary mt-2">{file.name}</p>}
-            </label>
-            {previewUrl && (
-              <div>
-                <p className="text-sm font-medium">Preview</p>
-                <div className="mt-2 overflow-hidden rounded-2xl border">
-                  <img src={previewUrl} alt="Preview" className="w-full h-52 object-cover" />
-                </div>
-              </div>
+        <section className="panel">
+          <h2>Photo of the pack</h2>
+          <label
+            className="mt-4 flex min-h-[180px] cursor-pointer items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-[#84958d] bg-paper text-center focus-within:border-green hover:border-green"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => { e.preventDefault(); pick(e.dataTransfer.files[0]); }}
+          >
+            <input type="file" accept={PHOTO_TYPES.join(",")} className="sr-only" aria-invalid={!!photoError} aria-describedby="photo-note" onChange={(e) => pick(e.target.files?.[0])} />
+            {previewUrl ? (
+              <img src={previewUrl} alt="Your photo" className="max-h-80 w-full object-contain" />
+            ) : (
+              <span className="p-6"><span className="font-semibold text-green underline underline-offset-4">Choose a photo</span> or drop one here</span>
             )}
-          </div>
+          </label>
+          <p id="photo-note" className={`mt-2 text-sm ${photoError ? "text-red" : "text-muted"}`}>
+            {photoError ?? (file ? `${file.name}. Click the photo to change it` : "JPG, PNG or WebP, up to 4 MB. Show the expiry date if you can")}
+          </p>
         </section>
 
-        <section className="card p-6 space-y-4">
-          <div className="section-heading">
-            <h2>Pickup location</h2>
-          </div>
-          <LocationPicker value={loc} onChange={setLoc} />
+        <section className="panel">
+          <h2>Pickup point</h2>
+          <p className="mb-4 mt-2 text-muted">Used to show people how far away the medicine is. You can choose somewhere public nearby.</p>
+          <LocationPicker value={loc} onChange={(c) => { setLoc(c); if (c) setLocError(undefined); }} />
+          {locError && <p role="alert" className="mt-3 text-sm text-red">{locError}</p>}
         </section>
 
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <button disabled={submitting || !file} className="btn btn-primary flex-1 sm:flex-initial">
-            {submitting ? "Listing..." : "List medicine"}
-          </button>
-          <p className="text-xs text-gray-500">By listing you agree to responsibly handover medicine to seekers.</p>
-        </div>
+        {saveError && <Notice>{saveError}</Notice>}
+        <button disabled={isSubmitting} className="btn btn-primary w-full sm:w-auto">{isSubmitting ? "Listing…" : "List medicine"}</button>
       </form>
     </div>
   );

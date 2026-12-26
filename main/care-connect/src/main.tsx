@@ -1,39 +1,24 @@
-// src/main.tsx
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import "./index.css";
+import { missingFirebaseKeys, sentryDsn } from "./lib/config";
+import { report } from "./lib/report";
+import SetupNeeded from "./pages/SetupNeeded";
 
-import App from "./App";
-import Login from "./pages/Login";
-import Dashboard from "./pages/Dashboard";
-import Browse from "./pages/Browse";
-import AddMedicine from "./pages/AddMedicine";
-import ItemDetails from "./pages/ItemDetails";
-import Admin from "./pages/Admin";
-import Profile from "./pages/Profile";
-import { AuthProvider, Protected } from "./state/auth";
+if (sentryDsn) import("./lib/sentry").then((s) => s.start(sentryDsn!)).catch(report);
 
-const router = createBrowserRouter([
-  {
-    path: "/",
-    element: <App />,
-    children: [
-      { index: true, element: <Browse /> },
-      { path: "login", element: <Login /> },
-      { path: "dashboard", element: <Protected><Dashboard /></Protected> },
-      { path: "add-medicine", element: <Protected><AddMedicine /></Protected> },
-      { path: "item/:id", element: <ItemDetails /> },
-      { path: "admin", element: <Protected><Admin /></Protected> },
-  { path: "profile", element: <Protected><Profile /></Protected> },
-    ],
-  },
-]);
+const root = ReactDOM.createRoot(document.getElementById("root")!);
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <AuthProvider>
-      <RouterProvider router={router} />
-    </AuthProvider>
-  </React.StrictMode>
-);
+// Firebase throws while loading if its keys are missing, which used to leave a
+// blank page. Only load the app once we know they are there.
+if (missingFirebaseKeys.length > 0) {
+  root.render(<SetupNeeded missing={missingFirebaseKeys} />);
+} else {
+  import("./Root").then(({ default: Root }) =>
+    root.render(
+      <React.StrictMode>
+        <Root />
+      </React.StrictMode>
+    )
+  );
+}

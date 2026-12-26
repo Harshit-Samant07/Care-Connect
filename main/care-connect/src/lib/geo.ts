@@ -1,94 +1,49 @@
-// src/lib/geo.ts
-import {
-  geohashQueryBounds,
-  distanceBetween,
-} from "geofire-common";
-import {
-  collection,
-  getDocs,
-  orderBy,
-  query,
-  startAt,
-  endAt,
-  Timestamp,
-} from "firebase/firestore";
+import { geohashQueryBounds, distanceBetween } from "geofire-common";
+import { collection, getDocs, orderBy, query, startAt, endAt } from "firebase/firestore";
 import { db } from "./firebase";
+import { parseMedicine, type Medicine } from "./medicine";
 
-export type Medicine = {
-  id: string;
-  ownerId: string;
-  name: string;
-  use: string;
-  mrp: number;
-  priceForSeeker?: number;
-  expiry: Date;
-  quantity: number;
-  condition: string;
-  photoUrl?: string;
-  location: { lat: number; lng: number };
-  geohash: string;
-  status: "available" | "reserved" | "handed_over" | "expired";
-  distM?: number;
-};
+export type Coords = { lat: number; lng: number };
 
-export async function fetchNearbyMedicines(
-  center: { lat: number; lng: number },
-  radiusM = 10000
-): Promise<Medicine[]> {
+/** Available, unexpired medicines within radiusM metres, nearest first. */
+export async function fetchNearbyMedicines(center: Coords, radiusM: number): Promise<Medicine[]> {
   const bounds = geohashQueryBounds([center.lat, center.lng], radiusM);
   const snaps = await Promise.all(
-    bounds.map((b) =>
-      getDocs(
-        query(
-          collection(db, "medicines"),
-          orderBy("geohash"),
-          startAt(b[0]),
-          endAt(b[1])
-        )
-      )
+    bounds.map(([start, end]) =>
+      getDocs(query(collection(db, "medicines"), orderBy("geohash"), startAt(start), endAt(end)))
     )
   );
 
-  const out: Medicine[] = [];
+  const now = Date.now();
+  const found = new Map<string, Medicine>();
   for (const snap of snaps) {
-    snap.forEach((doc) => {
-      const d = doc.data() as any;
-      if (!d.location) return;
-
-      const expiry: Date =
-        d.expiry instanceof Timestamp ? d.expiry.toDate() : new Date(d.expiry);
-      const distM =
-        distanceBetween(
-          [center.lat, center.lng],
-          [d.location.lat, d.location.lng]
-        ) * 1000;
-
-      if (
-        distM <= radiusM &&
-        d.status === "available" &&
-        expiry.getTime() > Date.now()
-      ) {
-        out.push({
-          id: doc.id,
-          ownerId: d.ownerId,
-          name: d.name,
-          use: d.use,
-          mrp: d.mrp,
-          priceForSeeker: d.priceForSeeker,
-          expiry,
-          quantity: d.quantity,
-          condition: d.condition,
-          photoUrl: d.photoUrl,
-          location: d.location,
-          geohash: d.geohash,
-          status: d.status,
-          distM,
-        });
-      }
+    snap.forEach((d) => {
+      const m = parseMedicine(d.id, d.data());
+      if (!m.location || m.status !== "available" || m.expiry.getTime() <= now) return;
+      const distM = distanceBetween([center.lat, center.lng], [m.location.lat, m.location.lng]) * 1000;
+      if (distM <= radiusM) found.set(m.id, { ...m, distM });
     });
   }
+  return [...found.values()].sort((a, b) => (a.distM ?? 0) - (b.distM ?? 0));
+}
 
-  const unique = new Map<string, Medicine>();
-  for (const m of out) unique.set(m.id, m);
-  return Array.from(unique.values()).sort((a, b) => (a.distM! - b.distM!));
+export function currentPosition(): Promise<Coords> {
+  return new Promise((resolve, reject) => {
+    if (!("geolocation" in navigator)) {
+      reject(new Error("This browser can't share your location. Search an address instead."));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => resolve({ lat: +coords.latitude.toFixed(6), lng: +coords.longitude.toFixed(6) }),
+      (err) =>
+        reject(
+          new Error(
+            err.code === err.PERMISSION_DENIED
+              ? "Location is blocked for this site. Allow it in your browser, or search an address."
+              : "Couldn't find your location. Try again, or search an address."
+          )
+        ),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  });
 }

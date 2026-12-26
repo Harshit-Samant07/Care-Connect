@@ -1,69 +1,130 @@
-import { useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { currentPosition, type Coords } from "../lib/geo";
+import { errorMessage } from "../lib/errors";
+import { searchPlaces, type Place } from "../lib/places";
+import { Field, Notice } from "./ui";
+
+const PinMap = lazy(() => import("./PinMap"));
 
 type Props = {
-  value?: { lat: number; lng: number };
-  onChange: (loc: { lat: number; lng: number }) => void;
+  value: Coords | null;
+  /** The name is given when the point came from an address search. */
+  onChange: (loc: Coords | null, name?: string) => void;
 };
 
-export default function LocationPicker({ value, onChange }: Props) {
-  const [loading, setLoading] = useState(false);
-  const loc = value ?? { lat: 0, lng: 0 };
+const inRange = (text: string, max: number) => text.trim() !== "" && Math.abs(Number(text)) <= max;
 
-  async function getCurrent() {
-    setLoading(true);
+/** Choose a point by address, GPS, map or coordinates. Only ever reports a complete, valid point. */
+export default function LocationPicker({ value, onChange }: Props) {
+  const [address, setAddress] = useState("");
+  const [places, setPlaces] = useState<Place[] | null>(null);
+  const [lat, setLat] = useState(value ? String(value.lat) : "");
+  const [lng, setLng] = useState(value ? String(value.lng) : "");
+  const [busy, setBusy] = useState<"gps" | "search" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Keep the coordinate boxes in step with the pin.
+  useEffect(() => {
+    if (!value) return;
+    setLat((t) => (Number(t) === value.lat && t !== "" ? t : String(value.lat)));
+    setLng((t) => (Number(t) === value.lng && t !== "" ? t : String(value.lng)));
+  }, [value]);
+
+  function edit(nextLat: string, nextLng: string) {
+    setLat(nextLat);
+    setLng(nextLng);
+    onChange(inRange(nextLat, 90) && inRange(nextLng, 180) ? { lat: Number(nextLat), lng: Number(nextLng) } : null);
+  }
+
+  async function run(kind: "gps" | "search", action: () => Promise<void>, fallback: string) {
+    if (busy) return;
+    setBusy(kind);
+    setError(null);
+    setPlaces(null);
     try {
-      await new Promise<void>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            const lat = +pos.coords.latitude.toFixed(6);
-            const lng = +pos.coords.longitude.toFixed(6);
-            onChange({ lat, lng });
-            resolve();
-          },
-          (err) => reject(err),
-          { enableHighAccuracy: true, timeout: 8000 }
-        );
-      });
-    } catch {
-      alert("Could not get location. You can enter it manually.");
+      await action();
+    } catch (e) {
+      setError(errorMessage(e, fallback));
     } finally {
-      setLoading(false);
+      setBusy(null);
     }
   }
 
+  const search = () => {
+    if (address.trim().length < 3) { setError("Type an area, street or landmark first."); return; }
+    run("search", async () => setPlaces(await searchPlaces(address)), "Address search didn't work. Tap the map instead.");
+  };
+
+  function choose(p: Place) {
+    setPlaces(null);
+    setAddress(p.name);
+    onChange({ lat: p.lat, lng: p.lng }, p.name.split(",").slice(0, 2).join(","));
+  }
+
+  const badLat = lat !== "" && !inRange(lat, 90);
+  const badLng = lng !== "" && !inRange(lng, 180);
+
   return (
-    <div className="space-y-2">
-      <div className="flex gap-2">
-        <div className="flex-1">
-          <label className="block text-sm font-medium">Latitude</label>
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+        <Field label="Area, street or landmark">
           <input
-            type="number"
-            step="0.000001"
-            value={loc.lat}
-            onChange={(e)=>onChange({ lat: parseFloat(e.target.value||"0"), lng: loc.lng })}
-            className="mt-1 w-full border rounded px-3 py-2"
+            className="input"
+            placeholder="Connaught Place, New Delhi"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); search(); } }}
           />
-        </div>
-        <div className="flex-1">
-          <label className="block text-sm font-medium">Longitude</label>
-          <input
-            type="number"
-            step="0.000001"
-            value={loc.lng}
-            onChange={(e)=>onChange({ lat: loc.lat, lng: parseFloat(e.target.value||"0") })}
-            className="mt-1 w-full border rounded px-3 py-2"
-          />
-        </div>
+        </Field>
+        <button type="button" onClick={search} disabled={busy !== null} className="btn btn-primary min-h-[46px]">
+          {busy === "search" ? "Searching…" : "Search address"}
+        </button>
       </div>
-      <button
-        type="button"
-        onClick={getCurrent}
-        disabled={loading}
-        className="px-3 py-2 rounded border"
-      >
-        {loading ? "Getting location..." : "Use my current location"}
-      </button>
-      <p className="text-xs text-gray-600">Tip: pin your exact pickup point for better matching.</p>
+
+      {places && (
+        <div role="status">
+          {places.length === 0 ? (
+            <Notice tone="info">No match. Try a nearby landmark or a shorter address.</Notice>
+          ) : (
+            <ul className="overflow-hidden rounded-lg border border-line">
+              {places.map((p) => (
+                <li key={`${p.lat},${p.lng}`} className="border-b border-line last:border-0">
+                  <button type="button" className="min-h-[44px] w-full px-3.5 py-2.5 text-left hover:bg-mint" onClick={() => choose(p)}>{p.name}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {error && <Notice>{error}</Notice>}
+
+      <Suspense fallback={<div className="flex h-72 items-center justify-center rounded-lg bg-mint text-muted md:h-80">Loading map…</div>}>
+        <PinMap value={value} onPick={(c) => { setAddress(""); setPlaces(null); onChange(c); }} />
+      </Suspense>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-muted">{value ? "Drag the pin or tap the map to adjust it." : "Or tap the map to place a pin."}</p>
+        <button
+          type="button"
+          disabled={busy !== null}
+          className="btn btn-quiet w-full sm:w-auto"
+          onClick={() => run("gps", async () => { const here = await currentPosition(); setAddress(""); onChange(here); }, "Couldn't find your location. Search an address instead.")}
+        >
+          {busy === "gps" ? "Finding you…" : "Use my current location"}
+        </button>
+      </div>
+
+      <details>
+        <summary className="link inline-flex min-h-[44px] cursor-pointer items-center">Enter coordinates</summary>
+        <div className="mt-2 grid gap-4 sm:grid-cols-2">
+          <Field label="Latitude" error={badLat ? "Between -90 and 90" : undefined}>
+            <input className="input" placeholder="28.6139" value={lat} onChange={(e) => edit(e.target.value, lng)} />
+          </Field>
+          <Field label="Longitude" error={badLng ? "Between -180 and 180" : undefined}>
+            <input className="input" placeholder="77.2090" value={lng} onChange={(e) => edit(lat, e.target.value)} />
+          </Field>
+        </div>
+      </details>
     </div>
   );
 }

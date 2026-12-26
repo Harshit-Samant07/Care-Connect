@@ -1,77 +1,93 @@
-# Care Connect Frontend
+# Care Connect
 
-Care Connect is a React + TypeScript + Vite application for donating and browsing surplus medicines. It supports individual seekers, donors, and NGOs with role-based data.
+Find unused, sealed medicine donated by people nearby, or list your own.
+React, TypeScript, Vite, Tailwind and Firebase.
 
-## Features Implemented
+## Run it
 
-- Browse nearby donated medicines with distance info
-- Donate medicine with location, expiry validation, price suggestion
-- Role-aware UI (NGO badge pricing logic, future admin tools)
-- Account creation with optional NGO details
-- Google and email/password authentication
+1. `npm install`
+2. Copy `.env.example` to `.env` and fill it in (Firebase and Cloudinary)
+3. `npm run dev`, then open http://localhost:3000
 
-## NGO Signup Flow
+| Command | What it does |
+| --- | --- |
+| `npm test` | Unit tests |
+| `npm run lint` | Lint |
+| `npm run build` | Type-check and build to `dist` |
 
-When creating an account you can tick "I represent an NGO" to enter:
+## Demo
 
-- Organization name (required)
-- Registration number (required)
-- Registered address (required)
-- Website (optional)
-- Contact number (optional)
+Open `/?demo` to show the site with sample medicines around Connaught Place, New
+Delhi. They are built into the site (`src/lib/demo.ts`), so they never expire,
+need no login and never touch the database.
 
-On signup we store:
-```jsonc
-users/{uid} {
-  displayName: string,
-  email: string,
-  role: "ngo" | "seeker",
-  ngo?: {
-    orgName: string,
-    regNo: string,
-    address: string,
-    website?: string,
-    contact?: string
-  },
-  createdAt: <Firestore Timestamp>
-}
-```
+## Put it online
 
-## Development
+Uses Firebase Hosting on the free plan. Run these from the top folder of the
+repository, with `.env` filled in:
 
-Run the dev server:
-```bash
-npm install
-npm run dev
-```
+1. `npx firebase-tools login`
+2. `npx firebase-tools deploy --only hosting,firestore:rules`
 
-Build production:
-```bash
-npm run build
-```
+The second command builds the site first, and stops if the Firebase settings are
+missing. Always keep the `--only` part: the repository also has a Data Connect
+folder the site doesn't use, and a plain `deploy` would try to publish it.
 
-## Tech Stack
+Your settings are built into the site, so deploy again after changing `.env`.
 
-- React 18 + TypeScript
-- Vite
-- Firebase Auth & Firestore
-- Tailwind utility classes (partially replaced with custom CSS due to config constraints)
+## Security rules
 
-## Next Steps / Roadmap
+They live in `firestore.rules` at the top of the repository. Changes only take
+effect once deployed: `firebase deploy --only firestore:rules`.
 
-1. Profile page to view/edit NGO details
-2. Display NGO badge on cards / dashboard
-3. Firestore security rule updates for ngo field write restrictions
-4. Add reservation flow & status updates (reserved / collected)
-5. Code splitting to reduce bundle size
-6. Add tests for form validation (Zod) and price calculation
+The admin's user ID is set in both `firestore.rules` and `src/lib/config.ts`.
 
-## Troubleshooting
+## Map and address search
 
-If styling utilities using `@apply` show errors, ensure Tailwind PostCSS pipeline is correctly configured or keep using plain CSS helper classes defined in `src/index.css`.
+Works without an account. Maps and addresses come from OpenStreetMap, whose
+[rules](https://operations.osmfoundation.org/policies/nominatim/) allow one
+address search a second across the whole site and no search-as-you-type. That
+suits a small site; a busy one needs a paid provider (`src/lib/places.ts`).
 
-Missing environment variables (`VITE_FB_*`, Cloudinary) will limit some actions; add a `.env` file per your deployment.
+## Email alerts (optional)
 
-## License
+Emails the donor when someone reserves their medicine. Free for 200 emails a month.
 
-Internal project (specify license if needed).
+1. Create an account at https://www.emailjs.com and add an email service
+2. Create a template. Set **To Email** to `{{to_email}}` and **Reply To** to
+   `{{taker_email}}`, with this text:
+
+   > Subject: {{medicine}} has been reserved
+   >
+   > {{taker_name}} reserved {{medicine}} until {{held_until}}.
+   > Reply to this email to agree a time and place to meet.
+   > See your medicines: {{link}}
+
+3. Put the service ID, template ID and public key in `.env`
+
+The public key is visible in the browser, so someone could use it to send this
+template and use up the monthly limit. Restricting it to your own domain needs a
+paid EmailJS plan. Never put the EmailJS *private* key in `.env`.
+
+## Error tracking (optional)
+
+Create a React project at https://sentry.io and put its DSN in `.env` as
+`VITE_SENTRY_DSN`. Names, emails, searches and locations are not sent
+(`src/lib/sentry.ts`).
+
+## Hourly clean-up
+
+A reservation lasts 24 hours. `.github/workflows/cleanup.yml` releases old ones
+and marks expired medicine every hour.
+
+1. Firebase console > Project settings > Service accounts > Generate new private key
+2. GitHub repository > Settings > Secrets and variables > Actions > New
+   repository secret, named `FIREBASE_SERVICE_ACCOUNT`. Paste the whole file
+3. Delete the downloaded file. It gives full access to your database, so never
+   commit it or put it in `.env`
+4. Actions tab > Tidy listings > Run workflow. The first box makes it a dry run
+   that changes nothing
+
+GitHub only runs schedules from the default branch, can start them late, and
+stops them after 60 days without repository activity. As a backup, the site also
+tidies up when the donor, the person who reserved, or the admin opens it.

@@ -3,71 +3,56 @@ service cloud.firestore {
   match /databases/{db}/documents {
 
     function authed() { return request.auth != null; }
-    function isAdmin() { return request.auth.uid == "pAnsBC5scjfxZvUHFDpBmyfhopj2"; }
+    // Must match ADMIN_UID in main/care-connect/src/lib/config.ts
+    function isAdmin() { return authed() && request.auth.uid == "pAnsBC5scjfxZvUHFDpBmyfhopj2"; }
 
     match /users/{uid} {
+      function isSelf() { return authed() && uid == request.auth.uid; }
+
       allow read: if authed();
-      allow write: if authed() && uid == request.auth.uid;
-      allow update: if isAdmin(); // admin can approve NGO role
+      // Nobody can give themselves a role: accounts start as seekers and only
+      // the admin can approve an NGO.
+      allow create: if isSelf() && request.resource.data.get('role', 'seeker') == 'seeker';
+      allow update: if isAdmin() || (isSelf() &&
+        request.resource.data.get('role', 'seeker') == resource.data.get('role', 'seeker'));
+      allow delete: if isSelf();
     }
 
     match /medicines/{id} {
+      function isOwner() { return authed() && resource.data.ownerId == request.auth.uid; }
+      function onlyReservationChanges() {
+        return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'reservedBy', 'reservedAt']);
+      }
+
       allow read: if true;
-      allow create: if authed() && request.resource.data.ownerId == request.auth.uid;
-      // Owner can always update/delete their own medicine
-      // Additionally allow a one-time reservation transition by another authenticated user:
-      // status: available -> reserved, setting reservedBy to their UID.
-      allow update, delete: if authed() && (
-        resource.data.ownerId == request.auth.uid || (
-          // reservation by non-owner
-          resource.data.status == 'available' &&
-          request.resource.data.status == 'reserved' &&
-          request.resource.data.reservedBy == request.auth.uid &&
-          // ensure ownerId unchanged
-          request.resource.data.ownerId == resource.data.ownerId &&
-          // prevent malicious changes to critical fields
-          request.resource.data.mrp == resource.data.mrp &&
-          request.resource.data.priceForSeeker == resource.data.priceForSeeker &&
-          request.resource.data.quantity == resource.data.quantity &&
-          request.resource.data.name == resource.data.name &&
-          request.resource.data.use == resource.data.use &&
-          request.resource.data.condition == resource.data.condition &&
-          request.resource.data.geohash == resource.data.geohash &&
-          request.resource.data.location == resource.data.location &&
-          request.resource.data.expiry == resource.data.expiry &&
-          request.resource.data.photoUrl == resource.data.photoUrl &&
-          request.resource.data.ownerEmail == resource.data.ownerEmail &&
-          request.resource.data.createdAt == resource.data.createdAt
-        ) || (
-          // cancellation by the taker (revert reserved -> available)
-          resource.data.status == 'reserved' &&
-          resource.data.reservedBy == request.auth.uid &&
-          request.resource.data.status == 'available' &&
-          request.resource.data.reservedBy == null &&
-          request.resource.data.ownerId == resource.data.ownerId &&
-          request.resource.data.mrp == resource.data.mrp &&
-          request.resource.data.priceForSeeker == resource.data.priceForSeeker &&
-          request.resource.data.quantity == resource.data.quantity &&
-          request.resource.data.name == resource.data.name &&
-          request.resource.data.use == resource.data.use &&
-          request.resource.data.condition == resource.data.condition &&
-          request.resource.data.geohash == resource.data.geohash &&
-          request.resource.data.location == resource.data.location &&
-          request.resource.data.expiry == resource.data.expiry &&
-          request.resource.data.photoUrl == resource.data.photoUrl &&
-          request.resource.data.ownerEmail == resource.data.ownerEmail &&
-          request.resource.data.createdAt == resource.data.createdAt
-        )
-      );
+      allow create: if authed()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'available';
+      allow delete: if isOwner();
+      allow update: if isAdmin()
+        || (isOwner() && request.resource.data.ownerId == resource.data.ownerId)
+        // someone else reserves it for themselves
+        || (authed() && onlyReservationChanges()
+          && resource.data.status == 'available'
+          && request.resource.data.status == 'reserved'
+          && request.resource.data.reservedBy == request.auth.uid)
+        // the person who reserved it lets it go
+        || (authed() && onlyReservationChanges()
+          && resource.data.status == 'reserved'
+          && resource.data.reservedBy == request.auth.uid
+          && request.resource.data.status == 'available'
+          && request.resource.data.reservedBy == null);
     }
 
+    // A log of who reserved what. The medicine itself holds the current status.
     match /reservations/{id} {
-      allow create: if authed();
+      allow create: if authed() && request.resource.data.takerId == request.auth.uid;
       allow read: if authed() &&
           (resource.data.donorId == request.auth.uid ||
            resource.data.takerId == request.auth.uid ||
            isAdmin());
-      allow update, delete: if false; // handled by maintenance
+      allow update, delete: if false;
     }
   }
 }

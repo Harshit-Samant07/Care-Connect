@@ -1,155 +1,83 @@
-// src/pages/Admin.tsx
-import { collection, getDocs, doc, updateDoc } from "firebase/firestore";
 import { useEffect, useState } from "react";
+import { collection, doc, getDocs, updateDoc } from "firebase/firestore";
+import { Notice } from "../components/ui";
+import { isWebUrl, type NGOInfo } from "../lib/accountForm";
 import { db } from "../lib/firebase";
-import { useAuth } from "../state/auth";
-import { runMaintenance } from "../lib/maintenance";
-type CCUser = {
-  id: string;
-  email?: string;
-  displayName?: string;
-  name?: string;
-  role?: string;
-  ngo?: { orgName?: string; regNo?: string; address?: string; website?: string; contact?: string };
-};
+import { errorMessage } from "../lib/errors";
+
+type Account = { id: string; email?: string; displayName?: string; name?: string; role?: string; ngo?: Partial<NGOInfo> };
+
+const nameOf = (u: Account) => u.name?.trim() || u.displayName?.trim() || u.email?.split("@")[0] || "No name";
+
+function Person({ u, busy, onRole }: { u: Account; busy: boolean; onRole: (role: "ngo" | "seeker") => void }) {
+  const n = u.ngo;
+  return (
+    <li className="flex flex-wrap items-start gap-4 border-b border-line p-5 last:border-0 md:px-6">
+      <div className="min-w-[220px] flex-1 [overflow-wrap:anywhere]">
+        <h3 className="text-lg">{n?.orgName || nameOf(u)}</h3>
+        <p className="text-muted">{n?.orgName ? `${nameOf(u)}, ` : ""}{u.email}</p>
+        {n && (
+          <dl className="mt-3 space-y-1 text-[15px]">
+            <div><dt className="inline text-muted">Registration: </dt><dd className="inline">{n.regNo || "Not given"}</dd></div>
+            <div><dt className="inline text-muted">Address: </dt><dd className="inline">{n.address || "Not given"}</dd></div>
+            {n.contact && <div><dt className="inline text-muted">Contact: </dt><dd className="inline">{n.contact}</dd></div>}
+            {n.website && <div><dt className="inline text-muted">Website: </dt><dd className="inline">{isWebUrl(n.website) ? <a className="link" href={n.website} target="_blank" rel="noreferrer">{n.website}</a> : n.website}</dd></div>}
+          </dl>
+        )}
+      </div>
+      {u.role === "ngo" ? (
+        <button className="btn btn-quiet" disabled={busy} onClick={() => onRole("seeker")}>Remove approval</button>
+      ) : n?.orgName ? (
+        <button className="btn btn-primary" disabled={busy} onClick={() => onRole("ngo")}>Approve NGO</button>
+      ) : null}
+    </li>
+  );
+}
 
 export default function Admin() {
-  const { user } = useAuth();
-  const [users, setUsers] = useState<CCUser[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [users, setUsers] = useState<Account[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  // NOTE: This reads all users; fine for a small project.
   useEffect(() => {
-  if (user?.uid === "pAnsBC5scjfxZvUHFDpBmyfhopj2") {
-    runMaintenance().catch(console.error);
-  }
-}, [user]);
-  useEffect(() => {
-    (async () => {
-      const snap = await getDocs(collection(db, "users"));
-      const list: CCUser[] = [];
-      snap.forEach(d => {
-        const data = d.data() as Partial<CCUser> & Record<string, unknown>;
-        list.push({
-          id: d.id,
-          email: data.email as string | undefined,
-          displayName: data.displayName as string | undefined,
-          name: data.name as string | undefined,
-          role: data.role as string | undefined,
-          ngo: data.ngo as CCUser["ngo"] | undefined,
-        });
-      });
-      setUsers(list);
-      setLoading(false);
-    })();
+    getDocs(collection(db, "users"))
+      .then((s) => setUsers(s.docs.map((d) => ({ ...(d.data() as Omit<Account, "id">), id: d.id }))))
+      .catch((e) => { setError(errorMessage(e, "Couldn't load accounts.")); setUsers([]); });
   }, []);
 
-  async function makeNgo(uid: string) {
-    await updateDoc(doc(db, "users", uid), { role: "ngo" });
-    setUsers(prev => prev.map(u => u.id === uid ? { ...u, role: "ngo" } : u));
+  async function setRole(id: string, role: "ngo" | "seeker") {
+    setBusy(id);
+    setError(null);
+    try {
+      await updateDoc(doc(db, "users", id), { role });
+      setUsers((prev) => prev && prev.map((u) => (u.id === id ? { ...u, role } : u)));
+    } catch (e) {
+      setError(errorMessage(e, "Couldn't change this account. Try again."));
+    } finally {
+      setBusy(null);
+    }
   }
 
-  async function unapproveNgo(uid: string) {
-    await updateDoc(doc(db, "users", uid), { role: "seeker" });
-    setUsers(prev => prev.map(u => u.id === uid ? { ...u, role: "seeker" } : u));
-  }
+  if (!users) return <p className="page-note" role="status">Loading accounts…</p>;
 
-
-  if (!user) return <div>Login required</div>;
-  // (Optional) you can also hide this page in UI unless current user.id === YOUR_ADMIN_UID
+  const groups: [string, Account[], string][] = [
+    ["Waiting for approval", users.filter((u) => u.role !== "ngo" && u.ngo?.orgName), "No organisations are waiting."],
+    ["Approved NGOs", users.filter((u) => u.role === "ngo"), "No NGOs approved yet."],
+    ["Everyone else", users.filter((u) => u.role !== "ngo" && !u.ngo?.orgName), "No other accounts."],
+  ];
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
-      <section className="card p-6 lg:p-8 flex flex-col gap-4 lg:flex-row lg:items-center">
-        <div>
-          <p className="uppercase text-xs tracking-[0.4em] text-gray-400">Admin panel</p>
-          <h1 className="text-3xl font-bold mt-2">Approve NGO partners</h1>
-          <p className="text-gray-500 mt-2">Review pending NGO submissions, promote trusted users, or roll them back to seeker role.</p>
-        </div>
-        <div className="ml-auto flex flex-col gap-2 text-sm text-gray-500">
-          <span>Total users: {users.length}</span>
-          <span>NGO accounts: {users.filter(u => u.role === "ngo").length}</span>
-        </div>
-      </section>
-
-      {loading ? (
-        <div className="card p-6 text-center text-gray-500">Loading users…</div>
-      ) : (
-        <section className="card divide-y">
-          {users.map(u => {
-            const canExpand = Boolean(u.ngo);
-            const isNgo = u.role === "ngo";
-            const showApprove = !isNgo && !!u.ngo?.orgName;
-            const name = (u.name && u.name.trim()) || (u.displayName && u.displayName.trim()) || (u.email ? u.email.split("@")[0] : "(No name)");
-            return (
-              <div key={u.id} className="p-5">
-                <div className="flex flex-wrap items-center gap-4">
-                  {canExpand ? (
-                    <button
-                      className="h-9 w-9 flex items-center justify-center rounded-full bg-slate-100"
-                      onClick={() => setExpanded((e) => ({ ...e, [u.id]: !e[u.id] }))}
-                      aria-label={expanded[u.id] ? "Collapse" : "Expand"}
-                    >
-                      <svg xmlns="http://www.w3.org/2000/svg" className={`h-4 w-4 transition-transform ${expanded[u.id] ? "rotate-90" : ""}`} viewBox="0 0 20 20" fill="currentColor">
-                        <path fillRule="evenodd" d="M6 6l6 4-6 4V6z" clipRule="evenodd" />
-                      </svg>
-                    </button>
-                  ) : (
-                    <div className="h-9 w-9" />
-                  )}
-                  <div className="flex-1 min-w-[200px]">
-                    <div className="font-medium flex items-center gap-2">
-                      <span>{name}</span>
-                      {isNgo && u.ngo?.orgName && (
-                        <span className="badge bg-emerald-100 text-emerald-700" title={`Reg No: ${u.ngo.regNo || 'N/A'}`}>{u.ngo.orgName}</span>
-                      )}
-                    </div>
-                    <div className="text-sm text-gray-500">{u.email}</div>
-                  </div>
-                  <span className="badge bg-gray-100 capitalize">{u.role || "seeker"}</span>
-                  {isNgo ? (
-                    <button className="btn btn-secondary" onClick={() => unapproveNgo(u.id)}>Unapprove</button>
-                  ) : showApprove ? (
-                    <button className="btn btn-primary" onClick={() => makeNgo(u.id)}>Approve NGO</button>
-                  ) : (
-                    <span className="text-sm text-gray-400">No NGO info</span>
-                  )}
-                </div>
-                {expanded[u.id] && u.ngo && (
-                  <div className="mt-4 ml-9 rounded-2xl bg-slate-50/80 border border-dashed border-gray-200 p-4 text-sm grid gap-2 sm:grid-cols-2">
-                    <div>
-                      <p className="text-gray-500">Organization</p>
-                      <p className="font-medium">{u.ngo.orgName || "—"}</p>
-                    </div>
-                    <div>
-                      <p className="text-gray-500">Reg No</p>
-                      <p className="font-medium">{u.ngo.regNo || "—"}</p>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <p className="text-gray-500">Address</p>
-                      <p className="font-medium">{u.ngo.address || "—"}</p>
-                    </div>
-                    {u.ngo.website && (
-                      <div>
-                        <p className="text-gray-500">Website</p>
-                        <a href={u.ngo.website} className="text-primary font-medium" target="_blank" rel="noreferrer">{u.ngo.website}</a>
-                      </div>
-                    )}
-                    {u.ngo.contact && (
-                      <div>
-                        <p className="text-gray-500">Contact</p>
-                        <p className="font-medium">{u.ngo.contact}</p>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {!users.length && <div className="p-6 text-center text-gray-500">No users found.</div>}
+    <div className="page max-w-4xl space-y-10">
+      <h1>NGO approvals</h1>
+      {error && <Notice>{error}</Notice>}
+      {groups.map(([title, list, empty]) => (
+        <section key={title}>
+          <h2>{title} ({list.length})</h2>
+          {list.length === 0
+            ? <p className="mt-3 text-muted">{empty}</p>
+            : <ul className="mt-4 rounded-xl bg-white">{list.map((u) => <Person key={u.id} u={u} busy={busy === u.id} onRole={(r) => setRole(u.id, r)} />)}</ul>}
         </section>
-      )}
+      ))}
     </div>
   );
 }

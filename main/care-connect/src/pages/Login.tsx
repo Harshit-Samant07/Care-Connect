@@ -1,184 +1,99 @@
-import { useEffect, useState } from "react";
-import { useForm, type SubmitHandler } from "react-hook-form";
-import { z } from "zod";
+import { useMemo, useState } from "react";
+import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { Navigate, useLocation } from "react-router-dom";
+import { Field, Notice } from "../components/ui";
+import { accountSchema, type AccountValues } from "../lib/accountForm";
+import { errorMessage } from "../lib/errors";
 import { useAuth } from "../state/auth";
-import { useNavigate } from "react-router-dom";
-
-const schema = z
-  .object({
-    name: z.string().min(1, "Name is required").optional(),
-    email: z.string().email(),
-    password: z.string().min(6, "Password must be at least 6 characters"),
-    isNgo: z.boolean(),
-    orgName: z.string().min(2, "Organization name is required").optional(),
-    regNo: z.string().min(3, "Registration number is required").optional(),
-    address: z.string().min(5, "Address is required").optional(),
-    website: z.union([z.string().url("Enter a valid URL"), z.literal("")]).optional(),
-    contact: z.string().optional(),
-  })
-  .superRefine((data, ctx) => {
-    if (data.isNgo) {
-      if (!data.orgName) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Organization name is required", path: ["orgName"] });
-      if (!data.regNo) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Registration number is required", path: ["regNo"] });
-      if (!data.address) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Address is required", path: ["address"] });
-    }
-  });
-
-type FormValues = z.infer<typeof schema>;
 
 export default function Login() {
-  const { login, signup } = useAuth();
-  const nav = useNavigate();
+  const { user, login, signup } = useAuth();
+  const from = (useLocation().state as { from?: string } | null)?.from ?? "/";
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [authError, setAuthError] = useState<string | null>(null);
+  const joining = mode === "signup";
 
-  const {
-    register,
-    handleSubmit,
-    watch,
-    reset,
-    formState: { errors, isSubmitting },
-  } = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { isNgo: false } });
-
+  const resolver = useMemo(() => zodResolver(accountSchema(mode)), [mode]);
+  const { register, handleSubmit, watch, clearErrors, formState: { errors, isSubmitting } } = useForm<AccountValues>({
+    resolver,
+    defaultValues: { email: "", password: "", isNgo: false },
+  });
   const isNgo = watch("isNgo");
 
-  useEffect(() => {
-    reset({
-      email: "",
-      password: "",
-      isNgo: false,
-    });
-  }, [mode, reset]);
+  // Signed in, here or already: go back to where they were headed.
+  if (user) return <Navigate to={from} replace />;
 
-  const onSubmit: SubmitHandler<FormValues> = async (values) => {
+  function swap() {
+    setMode(joining ? "login" : "signup");
+    setAuthError(null);
+    clearErrors();
+  }
+
+  async function submit(v: AccountValues) {
     setAuthError(null);
     try {
-      if (mode === "login") {
-        await login(values.email, values.password);
-      } else if (values.isNgo) {
+      if (!joining) await login(v.email, v.password);
+      else {
         await signup({
-          email: values.email,
-          password: values.password,
-          name: values.name,
-          isNgo: true,
-          ngo: {
-            orgName: values.orgName!,
-            regNo: values.regNo!,
-            address: values.address!,
-            website: values.website,
-            contact: values.contact,
-          },
+          email: v.email,
+          password: v.password,
+          name: v.name ?? "",
+          ngo: v.isNgo
+            ? { orgName: v.orgName ?? "", regNo: v.regNo ?? "", address: v.address ?? "", website: v.website, contact: v.contact }
+            : undefined,
         });
-      } else {
-        await signup({ email: values.email, password: values.password, name: values.name, isNgo: false });
       }
-      nav("/", { replace: true });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Something went wrong. Please try again.";
-      setAuthError(message);
+    } catch (e) {
+      setAuthError(errorMessage(e, joining ? "Couldn't create your account. Try again." : "Couldn't log you in. Try again."));
     }
-  };
+  }
 
   return (
-    <div className="min-h-[70vh] flex items-center justify-center px-4">
-      <div className="w-full max-w-2xl card p-6 lg:p-10">
-        <div className="flex items-center gap-3 mb-6">
-          <button
-            type="button"
-            onClick={() => setMode("login")}
-            className={`flex-1 rounded-full px-4 py-2 ${mode === "login" ? "bg-primary text-white" : "bg-gray-100"}`}
-          >
-            Login
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("signup")}
-            className={`flex-1 rounded-full px-4 py-2 ${mode === "signup" ? "bg-primary text-white" : "bg-gray-100"}`}
-          >
-            Sign up
-          </button>
-        </div>
+    <div className="page max-w-xl">
+      <h1>{joining ? "Create an account" : "Log in"}</h1>
+      <p className="mt-3 text-muted">
+        {joining ? "Already have one?" : "New to Care Connect?"}{" "}
+        <button type="button" onClick={swap} className="link min-h-[44px]">{joining ? "Log in" : "Create an account"}</button>
+      </p>
 
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-          {mode === "signup" && (
-            <>
-              <div>
-                <label className="block text-sm font-medium">Full name</label>
-                <input {...register("name")} className="mt-1 form-input" placeholder="AV Patel" />
-                {errors.name && <p className="text-red-600 text-sm mt-1">{errors.name.message as string}</p>}
-              </div>
+      <form onSubmit={handleSubmit(submit)} noValidate className="panel mt-6 space-y-5">
+        {joining && (
+          <Field label="Full name" error={errors.name?.message}>
+            <input {...register("name")} className="input" autoComplete="name" />
+          </Field>
+        )}
+        <Field label="Email" error={errors.email?.message}>
+          <input type="email" {...register("email")} className="input" autoComplete="email" />
+        </Field>
+        <Field label="Password" error={errors.password?.message} hint={joining ? "At least 6 characters" : undefined}>
+          <input type="password" {...register("password")} className="input" autoComplete={joining ? "new-password" : "current-password"} />
+        </Field>
 
-              <div className="flex items-center gap-2 rounded-lg border border-gray-200 p-3">
-                <input id="isNgo" type="checkbox" {...register("isNgo")} className="h-4 w-4" />
-                <label htmlFor="isNgo" className="text-sm">I represent an NGO / student club</label>
-              </div>
+        {joining && (
+          <label className="flex min-h-[44px] items-center gap-3">
+            <input type="checkbox" {...register("isNgo")} className="h-5 w-5 rounded border-[#84958d] text-green" />
+            I represent an NGO or student club
+          </label>
+        )}
 
-              {isNgo && (
-                <div className="space-y-3 rounded-2xl bg-slate-50/80 border border-gray-200 p-4">
-                  <div className="grid gap-3">
-                    <div>
-                      <label className="block text-sm font-medium">Organization name</label>
-                      <input {...register("orgName")} className="mt-1 form-input" />
-                      {errors.orgName && <p className="text-red-600 text-sm mt-1">{errors.orgName.message as string}</p>}
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium">Registration number</label>
-                      <input {...register("regNo")} className="mt-1 form-input" />
-                      {errors.regNo && <p className="text-red-600 text-sm mt-1">{errors.regNo.message as string}</p>}
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium">Registered address</label>
-                      <textarea {...register("address")} rows={3} className="mt-1 form-input" />
-                      {errors.address && <p className="text-red-600 text-sm mt-1">{errors.address.message as string}</p>}
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-sm font-medium">Website (optional)</label>
-                        <input {...register("website")} className="mt-1 form-input" placeholder="https://example.org" />
-                        {errors.website && <p className="text-red-600 text-sm mt-1">{errors.website.message as string}</p>}
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium">Contact number (optional)</label>
-                        <input {...register("contact")} className="mt-1 form-input" placeholder="+91-xxxxxxxxxx" />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
+        {joining && isNgo && (
+          <fieldset className="space-y-5 border-t border-line pt-5">
+            <legend className="sr-only">Organisation details</legend>
+            <p className="text-muted">An admin checks these details. You can reserve at the normal price until you're approved, then it's free.</p>
+            <Field label="Organisation name" error={errors.orgName?.message}><input {...register("orgName")} className="input" autoComplete="organization" /></Field>
+            <Field label="Registration number" error={errors.regNo?.message}><input {...register("regNo")} className="input" /></Field>
+            <Field label="Registered address" error={errors.address?.message}><textarea {...register("address")} rows={3} className="input py-3" autoComplete="street-address" /></Field>
+            <Field label="Website (optional)" error={errors.website?.message}><input type="url" {...register("website")} className="input" placeholder="https://example.org" /></Field>
+            <Field label="Contact number (optional)"><input type="tel" {...register("contact")} className="input" autoComplete="tel" /></Field>
+          </fieldset>
+        )}
 
-          <div>
-            <label className="block text-sm font-medium">Email</label>
-            <input type="email" {...register("email")} className="mt-1 form-input" placeholder="you@college.edu" />
-            {errors.email && <p className="text-red-600 text-sm">{errors.email.message}</p>}
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium">Password</label>
-            <input type="password" {...register("password")} className="mt-1 form-input" placeholder="•••••••" />
-            {errors.password && <p className="text-red-600 text-sm">{errors.password.message}</p>}
-          </div>
-
-          <button disabled={isSubmitting} className="btn btn-primary w-full">
-            {mode === "login" ? "Login" : "Sign up"}
-          </button>
-
-          {authError && (
-            <p className="text-sm text-center text-red-600 bg-red-50 border border-red-100 rounded-xl px-3 py-2">
-              {authError}
-            </p>
-          )}
-
-          <p className="text-sm text-center text-gray-500">
-            {mode === "login" ? "New here?" : "Already joined?"}{" "}
-            <button type="button" onClick={() => setMode(mode === "login" ? "signup" : "login")} className="text-primary font-semibold">
-              {mode === "login" ? "Create an account" : "Login"}
-            </button>
-          </p>
-        </form>
-      </div>
+        {authError && <Notice>{authError}</Notice>}
+        <button disabled={isSubmitting} className="btn btn-primary w-full">
+          {isSubmitting ? "One moment…" : joining ? "Create account" : "Log in"}
+        </button>
+      </form>
     </div>
   );
 }
