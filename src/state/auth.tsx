@@ -9,6 +9,7 @@ import {
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -39,6 +40,7 @@ type AuthCtx = {
   signup: (p: { email: string; password: string; name: string; ngo?: NGOInfo }) => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: (password: string) => Promise<void>;
 };
@@ -122,6 +124,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const google = new GoogleAuthProvider();
         google.setCustomParameters({ prompt: "select_account" });
         await signInWithPopup(auth, google);
+      },
+      async resetPassword(email) {
+        try {
+          await sendPasswordResetEmail(auth, email, { url: `${window.location.origin}/login` });
+        } catch (e) {
+          // Don't reveal which emails have accounts.
+          if ((e as { code?: string })?.code !== "auth/user-not-found") throw e;
+        }
       },
       async logout() {
         await signOut(auth);

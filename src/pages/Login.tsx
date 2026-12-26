@@ -10,14 +10,16 @@ import { errorMessage } from "../lib/errors";
 import { useAuth } from "../state/auth";
 
 export default function Login() {
-  const { user, login, signup } = useAuth();
+  const { user, login, signup, resetPassword } = useAuth();
   const { from = "/", join = false } = (useLocation().state as { from?: string; join?: boolean } | null) ?? {};
   const [mode, setMode] = useState<"login" | "signup">(join ? "signup" : "login");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
   const joining = mode === "signup";
 
   const resolver = useMemo(() => zodResolver(accountSchema(mode)), [mode]);
-  const { register, handleSubmit, watch, clearErrors, formState: { errors, isSubmitting } } = useForm<AccountValues>({
+  const { register, handleSubmit, watch, clearErrors, trigger, getValues, formState: { errors, isSubmitting } } = useForm<AccountValues>({
     resolver,
     defaultValues: { email: "", password: "", isNgo: join },
   });
@@ -29,11 +31,30 @@ export default function Login() {
   function swap() {
     setMode(joining ? "login" : "signup");
     setAuthError(null);
+    setSentTo(null);
     clearErrors();
+  }
+
+  async function forgot() {
+    setAuthError(null);
+    setSentTo(null);
+    clearErrors("password");
+    if (!(await trigger("email", { shouldFocus: true }))) return;
+    const email = getValues("email");
+    setSending(true);
+    try {
+      await resetPassword(email);
+      setSentTo(email);
+    } catch (e) {
+      setAuthError(errorMessage(e, "Couldn't send the email. Try again."));
+    } finally {
+      setSending(false);
+    }
   }
 
   async function submit(v: AccountValues) {
     setAuthError(null);
+    setSentTo(null);
     try {
       if (!joining) await login(v.email, v.password);
       else {
@@ -82,6 +103,11 @@ export default function Login() {
         <Field label="Password" error={errors.password?.message} hint={joining ? "At least 6 characters" : undefined}>
           <input type="password" {...register("password")} className="input" autoComplete={joining ? "new-password" : "current-password"} />
         </Field>
+        {!joining && (
+          <button type="button" onClick={forgot} disabled={sending} className="link !mt-1 min-h-[44px]">
+            {sending ? "Sending…" : "Forgot password?"}
+          </button>
+        )}
 
         {joining && (
           <label className="flex min-h-[44px] items-center gap-3">
@@ -102,6 +128,9 @@ export default function Login() {
           </fieldset>
         )}
 
+        {sentTo && (
+          <Notice tone="success">If {sentTo} has an account, we've sent it a link to choose a new password. Check your spam folder too.</Notice>
+        )}
         {authError && <Notice>{authError}</Notice>}
         <button disabled={isSubmitting} className="btn btn-primary w-full">
           {isSubmitting ? "One moment…" : joining ? "Create account" : "Log in"}
