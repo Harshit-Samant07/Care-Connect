@@ -1,7 +1,14 @@
 {
   "name": "care-connect",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "Find unused, sealed medicine donated by people nearby, or list your own.",
+  "license": "UNLICENSED",
+  "homepage": "https://care-connect-2c4d6.web.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Harshit-Samant07/Care-Connect.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
