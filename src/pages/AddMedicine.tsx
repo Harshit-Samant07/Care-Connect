@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { addDoc, collection, serverTimestamp } from "firebase/firestore";
-import { geohashForLocation } from "geofire-common";
+import { collection, doc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import LocationPicker from "../components/LocationPicker";
 import MedicineCard from "../components/MedicineCard";
 import { Field, Notice } from "../components/ui";
+import { donorRef, publicLocation } from "../services/contact";
+import { cleanPhoto } from "../services/photo";
 import { uploadToCloudinary } from "../services/cloudinary";
 import { cloudinaryConfig } from "../lib/config";
 import { db } from "../services/firebase";
@@ -82,10 +83,12 @@ export default function AddMedicine() {
       return;
     }
     try {
-      const photoUrl = await uploadToCloudinary(file, cloudName, preset);
-      await addDoc(collection(db, "medicines"), {
+      const photoUrl = await uploadToCloudinary(await cleanPhoto(file), cloudName, preset);
+      const listing = doc(collection(db, "medicines"));
+      const batch = writeBatch(db);
+      batch.set(donorRef(listing.id), { email: user.email ?? "" });
+      batch.set(listing, {
         ownerId: user.uid,
-        ownerEmail: user.email ?? "",
         name: v.name,
         use: v.use,
         mrp: v.mrp,
@@ -94,11 +97,11 @@ export default function AddMedicine() {
         quantity: v.quantity,
         condition: v.condition,
         photoUrl,
-        location: loc,
-        geohash: geohashForLocation([loc.lat, loc.lng]),
+        ...publicLocation(loc),
         status: "available",
         createdAt: serverTimestamp(),
       });
+      await batch.commit();
       nav("/dashboard", { state: { listed: v.name } });
     } catch (e) {
       setSaveError(errorMessage(e, "Couldn't list this medicine. Try again."));
@@ -108,7 +111,7 @@ export default function AddMedicine() {
   return (
     <div className="page">
       <h1>Donate medicine</h1>
-      <p className="mt-3 max-w-xl text-lg text-muted">Only list packs that are sealed and in date. Your email is shown to the person who reserves it.</p>
+      <p className="mt-3 max-w-xl text-lg text-muted">Only list packs that are sealed and in date. Only the person who reserves it can see your email.</p>
 
       <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-start lg:gap-10">
       <form onSubmit={handleSubmit(submit, checkExtras)} noValidate className="space-y-5">
@@ -153,7 +156,7 @@ export default function AddMedicine() {
 
         <section className="panel">
           <h2>Pickup point</h2>
-          <p className="mb-4 mt-2 text-muted">The map shows people roughly where it is, to within about 200 metres. You can choose somewhere public nearby.</p>
+          <p className="mb-4 mt-2 text-muted">We only save roughly where it is, to within about 200 metres. You can choose somewhere public nearby.</p>
           <LocationPicker value={loc} onChange={(c) => { setLoc(c); if (c) setLocError(undefined); }} />
           {locError && <p role="alert" className="mt-3 text-sm text-red">{locError}</p>}
         </section>

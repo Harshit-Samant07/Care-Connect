@@ -1,7 +1,9 @@
 import { collection, doc, runTransaction, serverTimestamp, updateDoc } from "firebase/firestore";
 import { db } from "./firebase";
 import { parseMedicine } from "../lib/medicine";
+import { donorEmailFor } from "./contact";
 import { emailDonor } from "./notify";
+import { report } from "./report";
 import { priceFor } from "../lib/price";
 
 type Taker = { uid: string; email?: string | null; displayName?: string | null; role?: string };
@@ -27,6 +29,7 @@ export async function reserveMedicine(id: string, taker: Taker): Promise<boolean
       donorId: m.ownerId,
       takerId: taker.uid,
       takerEmail: taker.email ?? "",
+      takerName: taker.displayName ?? "",
       roleOfTaker: taker.role ?? "seeker",
       priceForTaker: priceFor(m, taker.role),
       createdAt: serverTimestamp(),
@@ -34,7 +37,9 @@ export async function reserveMedicine(id: string, taker: Taker): Promise<boolean
     });
     return m;
   });
-  return emailDonor(medicine, taker);
+  // Only readable now that the reservation is saved.
+  const to = await donorEmailFor(medicine).catch((e) => { report(e); return undefined; });
+  return emailDonor(medicine, to, taker);
 }
 
 /** Put a reserved medicine back on the list. */

@@ -7,8 +7,8 @@ import { reservationDeadline } from "../lib/upkeep";
 type Taker = { email?: string | null; displayName?: string | null };
 
 /** The values the EmailJS template can use. The wording itself lives in the template. */
-export const donorEmail = (m: Pick<Medicine, "name" | "ownerEmail">, taker: Taker, site: string, now = new Date()) => ({
-  to_email: m.ownerEmail,
+export const donorEmail = (m: Pick<Medicine, "name">, to: string, taker: Taker, site: string, now = new Date()) => ({
+  to_email: to,
   medicine: m.name,
   taker_name: taker.displayName?.slice(0, 80) || "Someone",
   taker_email: taker.email ?? "",
@@ -17,9 +17,9 @@ export const donorEmail = (m: Pick<Medicine, "name" | "ownerEmail">, taker: Take
 });
 
 /** Tells the donor their medicine was reserved. Resolves to whether it was sent. */
-export async function emailDonor(m: Medicine, taker: Taker): Promise<boolean> {
+export async function emailDonor(m: Medicine, to: string | undefined, taker: Taker): Promise<boolean> {
   const { serviceId, templateId, publicKey } = emailConfig;
-  if (!serviceId || !templateId || !publicKey || !m.ownerEmail) return false;
+  if (!serviceId || !templateId || !publicKey || !to) return false;
   try {
     const res = await fetch("https://api.emailjs.com/api/v1.0/email/send", {
       method: "POST",
@@ -28,7 +28,7 @@ export async function emailDonor(m: Medicine, taker: Taker): Promise<boolean> {
         service_id: serviceId,
         template_id: templateId,
         user_id: publicKey,
-        template_params: donorEmail(m, taker, window.location.origin),
+        template_params: donorEmail(m, to, taker, window.location.origin),
       }),
       signal: AbortSignal.timeout(6000),
     });

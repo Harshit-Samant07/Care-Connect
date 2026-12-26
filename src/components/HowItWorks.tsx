@@ -13,8 +13,8 @@ const STEPS = [
 
 const QUESTIONS = [
   ["What can I donate?", "Sealed packs, unopened boxes and strips with every blister intact, all before their expiry date. Packs with more than 30 days left are the most useful."],
-  ["Who sees my location?", "Your own location is only used to search, and isn't saved to your account. When you donate, the map shows the pickup point to within about 200 metres. You can choose somewhere public instead of your home."],
-  ["Who sees my email?", "When you donate, it's shown to the person who reserves your medicine so they can arrange pickup."],
+  ["Who sees my location?", "Your own location is only used to search, and isn't saved to your account. When you donate, we only save the pickup point to within about 200 metres. You can choose somewhere public instead of your home."],
+  ["Who sees my email?", "When you donate, only the person who reserves your medicine can see it, so they can arrange pickup. When you reserve something, the donor can see yours."],
   ["What if nobody collects?", "The reservation ends after 24 hours and other people can reserve the medicine again."],
 ];
 

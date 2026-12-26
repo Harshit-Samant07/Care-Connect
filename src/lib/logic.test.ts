@@ -79,7 +79,7 @@ it("hides raw Firebase errors", () => {
 
 it("gives the donor's email everything the template needs", () => {
   const now = new Date("2026-06-15T12:00:00");
-  const email = donorEmail({ name: "Dolo 650", ownerEmail: "d@example.org" }, { email: "t@example.org", displayName: "x".repeat(200) }, "https://site.example", now);
+  const email = donorEmail({ name: "Dolo 650" }, "d@example.org", { email: "t@example.org", displayName: "x".repeat(200) }, "https://site.example", now);
   expect(email).toMatchObject({ to_email: "d@example.org", medicine: "Dolo 650", taker_email: "t@example.org", link: "https://site.example/dashboard" });
   expect(email.taker_name).toHaveLength(80);
   expect(email.held_until).toContain("16 Jun");

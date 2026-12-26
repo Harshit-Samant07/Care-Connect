@@ -22,6 +22,7 @@ import { auth, db } from "../services/firebase";
 import { profileFields, type NGOInfo } from "../lib/accountForm";
 import { ADMIN_UID } from "../lib/config";
 import { report } from "../services/report";
+import { deleteListing } from "../services/contact";
 import { releaseMedicine } from "../services/reservations";
 
 type CCUser = {
@@ -141,7 +142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ]);
         await Promise.all([
           ...taken.docs.filter((d) => d.data().status === "reserved").map((d) => releaseMedicine(d.id)),
-          ...owned.docs.map((d) => deleteDoc(d.ref)),
+          ...owned.docs.map((d) => deleteListing(d.id)),
         ]);
         await deleteDoc(doc(db, "users", fb.uid));
         await deleteUser(fb);

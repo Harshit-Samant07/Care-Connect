@@ -13,14 +13,15 @@ export default function Layout() {
   const { user, logout } = useAuth();
   const nav = useNavigate();
   const uid = user?.uid;
+  const email = user?.email;
 
   useEffect(() => {
     if (!uid) return;
-    const tidy = () => runMaintenance(uid).catch(report);
+    const tidy = () => runMaintenance(uid, email).catch(report);
     tidy();
     const timer = window.setInterval(tidy, HOUR);
     return () => window.clearInterval(timer);
-  }, [uid]);
+  }, [uid, email]);
 
   const main = [
     { to: "/", label: "Find", long: "Find medicine", Icon: Search },

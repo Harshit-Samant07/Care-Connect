@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { doc, onSnapshot } from "firebase/firestore";
+import EmailDonor from "../components/EmailDonor";
 import { Expiry, MedicinePhoto, Notice, Status } from "../components/ui";
 import { DEMO_PATH, isSample, sampleMedicine } from "../lib/demo";
 import { db } from "../services/firebase";
@@ -63,7 +64,6 @@ export default function ItemDetails() {
   const mine = !!user && item.ownerId === user.uid;
   const held = !!user && item.status === "reserved" && item.reservedBy === user.uid;
   const price = priceFor(item, user?.role);
-  const mail = `mailto:${item.ownerEmail}?subject=${encodeURIComponent(`Pickup for ${item.name}`)}`;
 
   return (
     <div className="page">
@@ -106,7 +106,7 @@ export default function ItemDetails() {
                   <strong>Reserved for you{item.reservedAt ? ` until ${dateTime(reservationDeadline(item.reservedAt))}` : ""}.</strong>{" "}
                   {emailed ? "We've told the donor by email. Write to them to agree a time and place." : "Email the donor to arrange pickup."}
                 </Notice>
-                {item.ownerEmail && <a href={mail} className="btn btn-primary w-full [overflow-wrap:anywhere]">Email {item.ownerEmail}</a>}
+                <EmailDonor m={item} showAddress />
                 <button className="btn btn-quiet w-full" disabled={busy} onClick={() => run(() => releaseMedicine(item.id), "Couldn't cancel. Try again.")}>
                   {busy ? "Cancelling…" : "Cancel reservation"}
                 </button>

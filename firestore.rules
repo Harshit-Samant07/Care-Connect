@@ -9,7 +9,8 @@ service cloud.firestore {
     match /users/{uid} {
       function isSelf() { return authed() && uid == request.auth.uid; }
 
-      allow read: if authed();
+      // Profiles hold emails, so they are only for the person and the admin.
+      allow read: if isSelf() || isAdmin();
       // Nobody can give themselves a role: accounts start as seekers and only
       // the admin can approve an NGO.
       allow create: if isSelf() && request.resource.data.get('role', 'seeker') == 'seeker';
@@ -24,14 +25,19 @@ service cloud.firestore {
         return request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status', 'reservedBy', 'reservedAt']);
       }
+      // Listings are public. The donor's email belongs in private/donor below.
+      function addsEmail() {
+        return request.resource.data.diff(resource.data).addedKeys().hasAny(['ownerEmail']);
+      }
 
       allow read: if true;
       allow create: if authed()
         && request.resource.data.ownerId == request.auth.uid
-        && request.resource.data.status == 'available';
+        && request.resource.data.status == 'available'
+        && !('ownerEmail' in request.resource.data);
       allow delete: if isOwner();
       allow update: if isAdmin()
-        || (isOwner() && request.resource.data.ownerId == resource.data.ownerId)
+        || (isOwner() && request.resource.data.ownerId == resource.data.ownerId && !addsEmail())
         // someone else reserves it for themselves
         || (authed() && onlyReservationChanges()
           && resource.data.status == 'available'
@@ -43,6 +49,21 @@ service cloud.firestore {
           && resource.data.reservedBy == request.auth.uid
           && request.resource.data.status == 'available'
           && request.resource.data.reservedBy == null);
+
+      match /private/donor {
+        function listing() { return get(/databases/$(db)/documents/medicines/$(id)).data; }
+        // The listing and this are saved together, so look at it as it will be.
+        function willOwn() {
+          return getAfter(/databases/$(db)/documents/medicines/$(id)).data.ownerId == request.auth.uid;
+        }
+
+        // The donor, whoever holds the reservation right now, and the admin.
+        allow read: if isAdmin() || (authed() && (listing().ownerId == request.auth.uid ||
+          (listing().status == 'reserved' && listing().reservedBy == request.auth.uid)));
+        allow create, update: if request.resource.data.keys().hasOnly(['email'])
+          && (isAdmin() || (authed() && willOwn() && request.resource.data.email == request.auth.token.email));
+        allow delete: if isAdmin() || (authed() && listing().ownerId == request.auth.uid);
+      }
     }
 
     // A log of who reserved what. The medicine itself holds the current status.

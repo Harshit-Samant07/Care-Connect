@@ -1,16 +1,19 @@
 import { collection, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { db } from "./firebase";
 import { ADMIN_UID } from "../lib/config";
+import { report } from "./report";
 import { parseMedicine, toDate, upkeepFor, type Medicine } from "../lib/medicine";
+import { makePrivate } from "./contact";
 import { releaseMedicine } from "./reservations";
 
 /**
  * Marks expired listings and releases reservations older than 24 hours.
  * scripts/cleanup does this every hour. This is the backup for when that job is
  * late or not set up: each signed-in person tidies the listings the security
- * rules let them change, and the admin tidies everything.
+ * rules let them change, and the admin tidies everything. It also moves donor
+ * details out of older public listings.
  */
-export async function runMaintenance(uid: string) {
+export async function runMaintenance(uid: string, email?: string | null) {
   const isAdmin = uid === ADMIN_UID;
   const medicines = collection(db, "medicines");
   const [owned, taken] = await Promise.all([
@@ -19,6 +22,11 @@ export async function runMaintenance(uid: string) {
   ]);
 
   const mine = owned.docs.map((d) => parseMedicine(d.id, d.data()));
+  // Donors may only save their own address; the admin keeps whatever was listed.
+  const exposed = mine.filter((m) => m.ownerEmail);
+  for (const r of await Promise.allSettled(exposed.map((m) => makePrivate(m, (m.ownerId === uid && email) || m.ownerEmail!)))) {
+    if (r.status === "rejected") report(r.reason);
+  }
   await fillReservedAt(mine, uid, isAdmin);
 
   const jobs: Promise<void>[] = [];

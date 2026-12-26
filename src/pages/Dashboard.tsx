@@ -1,16 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { collection, doc, getDoc, onSnapshot, query, where } from "firebase/firestore";
+import { collection, onSnapshot, query, where } from "firebase/firestore";
+import EmailDonor from "../components/EmailDonor";
 import { MedicinePhoto, Notice, Status } from "../components/ui";
 import { db } from "../services/firebase";
 import { errorMessage } from "../lib/errors";
 import { dateTime, rupees, shortDate } from "../lib/format";
-import { parseMedicine, reservationDeadline, type Medicine, type MedicineStatus } from "../lib/medicine";
+import { parseMedicine, reservationDeadline, toDate, type Medicine, type MedicineStatus } from "../lib/medicine";
+import { report } from "../services/report";
 import { priceFor } from "../lib/price";
 import { markHandedOver, releaseMedicine } from "../services/reservations";
 import { useAuth } from "../state/auth";
 
-type Taker = { displayName?: string; email?: string };
+type Taker = { displayName?: string; email?: string; at: number };
 
 const GROUPS: [MedicineStatus, string][] = [
   ["reserved", "Waiting for pickup"],
@@ -61,17 +63,24 @@ export default function Dashboard() {
     return () => { stopOwned(); stopHeld(); };
   }, [uid]);
 
-  const takerIds = [...new Set((items ?? []).filter((m) => m.status === "reserved" && m.reservedBy).map((m) => m.reservedBy!))].sort().join(",");
+  // Who reserved what comes from the reservation records: other people's profiles are private.
   useEffect(() => {
-    if (!takerIds) return;
-    let stale = false;
-    for (const id of takerIds.split(",")) {
-      getDoc(doc(db, "users", id))
-        .then((s) => { if (!stale && s.exists()) setTakers((prev) => ({ ...prev, [id]: s.data() as Taker })); })
-        .catch(() => {});
-    }
-    return () => { stale = true; };
-  }, [takerIds]);
+    if (!uid) return;
+    return onSnapshot(
+      query(collection(db, "reservations"), where("donorId", "==", uid)),
+      (s) => {
+        const latest: Record<string, Taker> = {};
+        for (const r of s.docs) {
+          const { medicineId, takerId, takerName, takerEmail, createdAt } = r.data();
+          const key = `${medicineId} ${takerId}`;
+          const at = toDate(createdAt)?.getTime() ?? Date.now();
+          if (!latest[key] || at > latest[key].at) latest[key] = { displayName: takerName, email: takerEmail, at };
+        }
+        setTakers(latest);
+      },
+      report
+    );
+  }, [uid]);
 
   async function run(id: string, question: string, action: (id: string) => Promise<void>) {
     if (!window.confirm(question)) return;
@@ -103,7 +112,7 @@ export default function Dashboard() {
           <ul className="mt-4 space-y-3">
             {held.map((m) => (
               <Row key={m.id} m={m} detail={<>Held for you{heldUntil(m)}. Pay {rupees(priceFor(m, user?.role))} at pickup.</>}>
-                {m.ownerEmail && <a className="btn btn-primary" href={`mailto:${m.ownerEmail}?subject=${encodeURIComponent(`Pickup for ${m.name}`)}`}>Email donor</a>}
+                <EmailDonor m={m} />
                 <button className="btn btn-quiet" disabled={busy === m.id} onClick={() => run(m.id, "Cancel this reservation? Other people will be able to reserve it.", releaseMedicine)}>Cancel</button>
               </Row>
             ))}
@@ -123,7 +132,7 @@ export default function Dashboard() {
             </p>
             <ul className="mt-4 space-y-3">
               {GROUPS.flatMap(([s]) => items.filter((m) => m.status === s)).map((m) => {
-                const taker = m.reservedBy ? takers[m.reservedBy] : undefined;
+                const taker = takers[`${m.id} ${m.reservedBy}`];
                 const open = m.status === "available" || m.status === "reserved";
                 return (
                   <Row

@@ -6,6 +6,7 @@ export { reservationDeadline, upkeepFor, type MedicineStatus } from "./upkeep";
 export type Medicine = {
   id: string;
   ownerId: string;
+  /** Only on listings made before emails were kept private. See services/contact.ts. */
   ownerEmail?: string;
   name: string;
   use: string;

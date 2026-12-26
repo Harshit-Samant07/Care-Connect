@@ -30,6 +30,17 @@ The second command builds the site, stops if the Firebase settings are missing,
 and publishes the site and the database rules. Deploy again after changing
 `.env` or `firestore.rules`.
 
+## Donor privacy
+
+Listings are public, so they never hold the donor's email or exact pickup point.
+The email is saved at `medicines/{id}/private/donor`, which only the donor, the
+person holding the reservation and the admin can read. Locations are rounded to
+about 200 metres before they are saved, and photos are redrawn to remove hidden
+details such as where they were taken.
+
+Listings made before this change are fixed the first time their donor or the
+admin opens the site while logged in, after `npm run deploy`.
+
 ## Map and address search
 
 Works without an account. Maps and addresses come from OpenStreetMap, whose
