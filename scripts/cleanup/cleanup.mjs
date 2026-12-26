@@ -1,4 +1,4 @@
-import { upkeepFor } from "../../main/care-connect/src/lib/upkeep.ts";
+import { upkeepFor } from "../../src/lib/upkeep.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 // Only look back this far for expired listings, so old ones aren't re-read every

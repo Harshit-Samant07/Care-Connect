@@ -1,0 +1,78 @@
+@import '@fontsource-variable/onest';
+@import 'tailwindcss/base';
+@import 'tailwindcss/components';
+@import 'tailwindcss/utilities';
+
+@layer base {
+  html { @apply bg-white font-sans text-ink antialiased; scroll-padding-top: 80px; }
+  body { @apply min-h-screen; }
+  h1 { @apply text-3xl font-bold leading-tight tracking-tight md:text-[40px]; text-wrap: balance; }
+  h2 { @apply text-xl font-bold leading-snug tracking-tight md:text-2xl; text-wrap: balance; }
+  h3 { @apply text-base font-semibold; }
+  :focus-visible { outline: 3px solid #7d9bff; outline-offset: 2px; }
+}
+
+@layer components {
+  .shell { @apply mx-auto w-full max-w-6xl px-4 sm:px-6; }
+  .page { @apply shell py-8 md:py-12; }
+  .page-note { @apply shell py-24 text-center text-muted; }
+
+  .btn {
+    @apply inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-5 text-[15px] font-semibold;
+    transition: background-color .15s, border-color .15s, transform .1s;
+  }
+  .btn:active:not(:disabled) { transform: scale(.98); }
+  .btn:disabled { @apply cursor-not-allowed opacity-50; }
+  .btn-primary { @apply bg-brand text-white; }
+  .btn-primary:hover:not(:disabled) { @apply bg-brand-dark; }
+  .btn-quiet { @apply bg-tint text-brand; }
+  .btn-quiet:hover:not(:disabled) { background: #d6e0ff; }
+  .btn-outline { @apply border border-[#8791aa] bg-white text-ink; }
+  .btn-outline:hover:not(:disabled) { @apply border-ink bg-mist; }
+  .btn-danger { @apply bg-red text-white; }
+  .btn-danger:hover:not(:disabled) { background: #8f1812; }
+
+  .link { @apply font-semibold text-brand underline decoration-1 underline-offset-4; }
+  .link:hover { @apply decoration-2; }
+
+  .panel { @apply rounded-2xl border border-line bg-white p-5 md:p-7; }
+
+  .label { @apply mb-1.5 block text-[15px] font-semibold; }
+  .input { @apply min-h-[48px] w-full rounded-xl border border-[#8791aa] bg-white px-3.5 text-base text-ink; }
+  .input::placeholder { @apply text-[#66708a]; }
+  .input:focus { border-color: #1746d1; box-shadow: 0 0 0 3px rgba(23,70,209,.2); outline: none; }
+  .input[aria-invalid="true"] { @apply border-red; }
+
+  .chip {
+    @apply min-h-[44px] shrink-0 whitespace-nowrap rounded-full border border-line bg-white px-4 text-[15px] font-medium;
+    transition: background-color .15s, border-color .15s;
+  }
+  .chip:hover { @apply border-[#8791aa]; }
+  .chip[aria-pressed="true"] { @apply border-ink bg-ink text-white; }
+}
+
+/* Price pins on the results map. Leaflet positions the marker, these draw it. */
+.price-pin {
+  position: absolute;
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 99px;
+  background: #fff;
+  color: #0e1633;
+  font: 700 14px 'Onest Variable', system-ui, sans-serif;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(14,22,51,.3), 0 4px 12px rgba(14,22,51,.18);
+  transform: translate(-50%, -50%);
+  transition: background-color .15s, color .15s;
+}
+.price-pin:hover { background: #e8eeff; }
+.price-pin.is-on { background: #1746d1; color: #fff; }
+.price-marker:focus-visible { outline: none; }
+.price-marker:focus-visible .price-pin { outline: 3px solid #0e1633; outline-offset: 2px; }
+.leaflet-container { font: inherit; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { transition: none !important; animation: none !important; }
+}

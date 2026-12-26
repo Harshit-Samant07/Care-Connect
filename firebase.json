@@ -1,7 +1,7 @@
 {
   "hosting": {
-    "public": "main/care-connect/dist",
-    "predeploy": ["npm --prefix main/care-connect run build:deploy"],
+    "public": "dist",
+    "predeploy": ["npm run build:deploy"],
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**", "**/*.map"],
     "rewrites": [{ "source": "**", "destination": "/index.html" }],
     "headers": [

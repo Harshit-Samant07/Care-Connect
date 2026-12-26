@@ -3,7 +3,7 @@ service cloud.firestore {
   match /databases/{db}/documents {
 
     function authed() { return request.auth != null; }
-    // Must match ADMIN_UID in main/care-connect/src/lib/config.ts
+    // Must match ADMIN_UID in src/lib/config.ts
     function isAdmin() { return authed() && request.auth.uid == "pAnsBC5scjfxZvUHFDpBmyfhopj2"; }
 
     match /users/{uid} {
