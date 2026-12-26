@@ -12,7 +12,6 @@ coverage/
 
 # Firebase
 .firebase/
-.dataconnect/
 
 # Logs
 logs/

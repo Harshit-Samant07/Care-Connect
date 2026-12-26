@@ -33,7 +33,6 @@ React, TypeScript, Vite, Tailwind and Firebase.
 | `src/state` | Who is logged in |
 | `public` | Logo and icons |
 | `scripts/cleanup` | The hourly clean-up job |
-| `dataconnect` | An earlier database design. The site doesn't use it |
 
 ## Google sign-in
 
@@ -54,8 +53,7 @@ Uses Firebase Hosting on the free plan. With `.env` filled in:
 2. `npm run deploy`
 
 The second command builds the site first, and stops if the Firebase settings are
-missing. Don't run a plain `firebase deploy`: it would also try to publish the
-unused `dataconnect` folder.
+missing.
 
 Your settings are built into the site, so deploy again after changing `.env`.
 
